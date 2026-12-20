@@ -1,6 +1,12 @@
 # PyPEF - Pythonic Protein Engineering Framework
 # https://github.com/niklases/PyPEF
+# SPDX-FileCopyrightText: 2021-2026 Niklas Siedhoff
+# SPDX-License-Identifier: GPL-3.0-or-later
 
+import logging
+logger = logging.getLogger('pypef.utils.helpers')
+
+import functools
 import os
 import shutil
 import subprocess
@@ -31,12 +37,79 @@ else:
     ray_conditional_decorator = ConditionalDecorator(None, False)
 
 
+_warned_about_unused_gpu = False
+
+
+def warn_if_gpu_is_not_usable():
+    """
+    Warns once if an NVIDIA GPU is present but torch cannot use it, which otherwise
+    only shows up as PLM/DCA computations silently running (much slower) on the CPU.
+    The most common cause is a CPU-only torch wheel: on Windows, PyPI's default torch
+    wheel ships without CUDA, so torch has to be installed from the PyTorch index.
+    """
+    global _warned_about_unused_gpu
+    if _warned_about_unused_gpu:
+        return
+    _warned_about_unused_gpu = True
+    try:
+        gpu_name, driver_version = get_nvidia_gpu_info_pynvml()
+    except Exception:  # no NVML/driver at all, or no GPU: running on CPU is expected
+        return
+    if gpu_name == "NVMLError":
+        return
+    if torch.version.cuda is None:
+        logger.warning(
+            f"Found an NVIDIA GPU ({gpu_name}, driver {driver_version}), but the "
+            f"installed torch ({torch.__version__}) is a CPU-only build without CUDA "
+            f"support, so all computations run on the CPU. For GPU support, reinstall "
+            f"torch from the PyTorch index, e.g.: pip install torch --index-url "
+            f"https://download.pytorch.org/whl/cu132 --force-reinstall"
+        )
+    else:
+        logger.warning(
+            f"Found an NVIDIA GPU ({gpu_name}, driver {driver_version}) and a torch "
+            f"build for CUDA {torch.version.cuda} ({torch.__version__}), but "
+            f"torch.cuda.is_available() is False, so all computations run on the CPU. "
+            f"The driver is likely too old for this CUDA version; see "
+            f"https://pytorch.org/get-started/locally/ for a matching torch build."
+        )
+
+
+@functools.lru_cache(maxsize=1)
+def cuda_runs_kernels() -> bool:
+    """
+    Returns False (and warns) if the installed torch build has no kernels for the GPU,
+    e.g. a Pascal GPU with a cu132 build. torch.cuda.is_available() is True there, but
+    every computation fails with "no kernel image is available for execution on the
+    device". Other errors are raised, as they do not mean that the GPU is unsupported.
+    Only call this if torch.cuda.is_available(). Checked once per process.
+    """
+    try:
+        (torch.zeros(1, device='cuda') + 1).item()  # forces a real kernel launch
+    except torch.cuda.OutOfMemoryError:
+        return True  # a fully occupied GPU is still a supported one
+    except RuntimeError as e:
+        # 209: cudaErrorNoKernelImageForDevice (older torch versions only give the text)
+        unsupported_gpu = getattr(e, 'error_code', None) == 209 or 'no kernel image' in str(e)
+        if not unsupported_gpu:
+            raise
+        logger.warning(
+            f"The installed torch ({torch.__version__}) does not support this GPU "
+            f"({torch.cuda.get_device_name(0)}), so all computations run on the CPU. "
+            f"Older GPUs need a torch build for an older CUDA version, e.g.: pip install "
+            f"torch --index-url https://download.pytorch.org/whl/cu126 --force-reinstall"
+        )
+        return False
+    return True
+
+
 def get_device():
-    return (
-        "cuda" if torch.cuda.is_available() 
-        else "mps" if torch.backends.mps.is_available() 
-        else "cpu"
-    )
+    if torch.cuda.is_available():
+        return "cuda" if cuda_runs_kernels() else "cpu"
+    if torch.backends.mps.is_available():
+        return "mps"
+    warn_if_gpu_is_not_usable()
+    return "cpu"
 
 
 def get_vram(verbose: bool = True):

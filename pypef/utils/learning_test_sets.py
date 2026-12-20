@@ -1,5 +1,7 @@
 # PyPEF - Pythonic Protein Engineering Framework
 # https://github.com/niklases/PyPEF
+# SPDX-FileCopyrightText: 2021-2026 Niklas Siedhoff
+# SPDX-License-Identifier: GPL-3.0-or-later
 
 """
 Modules for creating training and test sets
@@ -25,7 +27,6 @@ import logging
 logger = logging.getLogger('pypef.utils.learning_test_sets')
 
 import numpy as np
-import random
 import pandas as pd
 import re
 from os import path
@@ -43,27 +44,40 @@ def csv_input(csv_file):
     return csv_file
 
 
+def read_variant_csv(csv_file, csv_sep=';'):
+    """Read variant data, accepting the requested separator or common alternatives."""
+    for separator in dict.fromkeys((csv_sep, ';', ',', '\t')):
+        df = pd.read_csv(csv_file, sep=separator)
+        if len(df.columns) >= 2:
+            return df
+    raise ValueError("Required CSV format: variant and at least one fitness column.")
+
+
 def drop_rows(
         csv_file,
         amino_acids,
         threshold_drop,
         csv_sep: str = ';',
-        mutation_sep: str = '/'
+        mutation_sep: str = '/',
+        fitness_key: str = None,
+        variant_key: str = None,
+        sequence_key: str = None
 ):
     """
     Drops rows from .csv data if below defined fitness threshold or if
     amino acid/variant name is unknown or if fitness label is not a digit.
     """
-    separator = ';'
-    try:
-        df_raw = pd.read_csv(csv_file, sep=separator, usecols=[0, 1])
-    except ValueError:
-        separator = ','
-        df_raw = pd.read_csv(csv_file, sep=separator, usecols=[0, 1])
-    except FileNotFoundError:
-        raise FileNotFoundError(
-            f"Specify the input CSV file containing the variant-fitness data. "
-            f"Required CSV format: variant{csv_sep}fitness.")
+    df_raw = read_variant_csv(csv_file, csv_sep)
+    variant_key = variant_key or df_raw.columns[0]
+    fitness_key = fitness_key or df_raw.columns[1]
+    keys = [variant_key, fitness_key] + ([sequence_key] if sequence_key else [])
+    for key in keys:
+        if key not in df_raw.columns:
+            raise ValueError(f"CSV column {key!r} not found. "
+                             f"Available columns: {', '.join(df_raw.columns)}")
+    if len(set(keys)) != len(keys):
+        raise ValueError("Variant, fitness and sequence columns must be different.")
+    df_raw = df_raw.loc[:, keys].copy()
     label = df_raw.iloc[:, 1]
     sequence = df_raw.iloc[:, 0]
     dropping_rows = []
@@ -99,10 +113,37 @@ def drop_rows(
 
     logger.info(f'No. of dropped rows: {len(dropping_rows)}. '
                 f'Total given variants (if provided plus WT): {len(df_raw)}')
-    df = df_raw.drop(dropping_rows)
-    df.dropna(inplace=True)
-    df.reset_index(drop=True, inplace=True)
+    df = df_raw.drop(dropping_rows).dropna().reset_index(drop=True)
     return df
+
+
+def wt_identical_variants(variants, mutation_sep: str = '/') -> list[str]:
+    """
+    Return the variant names that consist only of synonymous "substitutions" (same
+    amino acid before and after, e.g. L215L or L215L/R219R/F244F), i.e. variants
+    whose sequence is identical to the wild type. Such entries are often the WT
+    reference measurement written in the notation of a combinatorial library.
+    """
+    found = []
+    for variant in variants:
+        subs = str(variant).split(mutation_sep)
+        matches = [re.fullmatch(r'([A-Za-z])(\d+)([A-Za-z])', sub.strip()) for sub in subs]
+        if matches and all(m is not None and m.group(1).upper() == m.group(3).upper() for m in matches):
+            found.append(str(variant))
+    return found
+
+
+def log_wt_identical_variants(variants, mutation_sep: str = '/'):
+    """Log a note for variants identical to the WT (kept in the data)."""
+    found = wt_identical_variants(variants, mutation_sep)
+    if found:
+        examples = ', '.join(found[:5]) + (', ...' if len(found) > 5 else '')
+        logger.info(
+            f'Note: {len(found)} variant(s) contain only synonymous substitutions and are '
+            f'identical to the WT sequence: {examples}. They are kept (e.g. as WT reference '
+            f'measurement).'
+        )
+    return found
 
 
 def get_variants(
@@ -217,16 +258,42 @@ def get_variants(
     return single_variants, single_values, higher_variants, higher_values
 
 
+def random_index_split(
+        n_total: int,
+        ls_proportion: float,
+        seed: int | None = None
+) -> tuple[list[int], list[int]]:
+    """
+    Draws a random learning/test set index split of n_total samples using the
+    provided random seed, i.e., identical seeds yield identical splits.
+    Returns the learning set indices (in random order) and the remaining
+    test set indices (in ascending order).
+    """
+    rng = np.random.default_rng(seed)
+    n_ls = int(np.ceil(n_total * ls_proportion))
+    n_ls = int(np.clip(n_ls, 0, n_total))
+    shuffled = rng.permutation(n_total)
+    ls_indices = [int(i) for i in shuffled[:n_ls]]
+    ts_indices = sorted(int(i) for i in shuffled[n_ls:])
+    if n_total > 0 and not ts_indices:
+        logger.warning(f'The learning set proportion ({ls_proportion}) puts all '
+                       f'{n_total} variants in the learning set, the test set is empty.')
+    return ls_indices, ts_indices
+
+
 def make_sub_ls_ts(
         single_variants,
         single_values,
         higher_variants,
         higher_values,
-        ls_proportion: float | None = None
+        ls_proportion: float | None = None,
+        seed: int | None = None
 ):
     """
     Creates learning and test sets, fills learning set with single substituted variants and splits
-    rest (higher substituted) for learning and test sets: 3/4 to LS and 1/4 to TS
+    rest (higher substituted) for learning and test sets: 3/4 to LS and 1/4 to TS.
+    If a learning set proportion is provided, the split is drawn randomly using the
+    provided seed (making the split reproducible).
     """
     logger.info(f'No. of single substituted variants (if provided plus WT): {len(single_variants)}. '
                 f'No. of values: {len(single_values)}.')
@@ -267,20 +334,15 @@ def make_sub_ls_ts(
     else:  # if no higher substituted variants are available split 80%/20%
         if ls_proportion is None:
             ls_proportion = 0.8
-        random_nums = []
-        range_list = np.arange(0, len(all_variants))
-        while len(sub_ls) < len(all_variants) * ls_proportion:  # 80 % Learning Set
-            random_num = random.choice(range_list)
-            if random_num not in random_nums:
-                random_nums.append(random_num)
-                sub_ls.append(all_variants[random_num])
-                values_ls.append(all_values[random_num])
-        else:  # 20 % Test Set
-            for num in range_list:
-                if num not in random_nums:
-                    sub_ts.append(all_variants[num])
-                    values_ts.append(all_values[num])
-    
+        ls_indices, ts_indices = random_index_split(
+            len(all_variants), ls_proportion, seed)
+        for num in ls_indices:  # e.g. 80 % Learning Set
+            sub_ls.append(all_variants[num])
+            values_ls.append(all_values[num])
+        for num in ts_indices:  # e.g. 20 % Test Set
+            sub_ts.append(all_variants[num])
+            values_ts.append(all_values[num])
+
     return sub_ls, values_ls, sub_ts, values_ts
 
 
@@ -289,26 +351,17 @@ def make_sub_ls_ts_randomly(
         single_values,
         higher_variants,
         higher_values,
-        ls_proportion: float | None = None
+        ls_proportion: float | None = None,
+        seed: int | None = None
 ):
     """
-    Creation of learning set and test set by randomly splitting sets
+    Creation of learning set and test set by randomly splitting sets.
+    Identical seeds yield identical splits.
     """
     if ls_proportion is None:
         ls_proportion = 0.8
     length = len(single_variants) + len(higher_variants)
-    range_list = np.arange(0, length)
-
-    ts = []
-    ls = []
-    while len(ls) < length * ls_proportion:
-        random_num = random.choice(range_list)
-        if random_num not in ls:
-            ls.append(random_num)
-
-    for j in range_list:
-        if j not in ls:
-            ts.append(j)
+    ls, ts = random_index_split(length, ls_proportion, seed)
 
     combined_variants = single_variants + higher_variants  # substitutions
     combined_values = single_values + higher_values  # values
@@ -328,12 +381,12 @@ def make_sub_ls_ts_randomly(
         sub_ts.append(combined_variants[j])
         values_ts.append(combined_values[j])
 
-    for subs in sub_ls:
-        for subs2 in sub_ts:
-            if subs == subs2:
-                logger.warning(f'\nWarning: LS and TS overlap for: {subs} - '
-                               f'You might want to consider checking the provided '
-                               f'datasets for multiple entries.')
+    # Variants are lists of substitutions, e.g. ['L215F', 'R219S'] --> tuples as set keys
+    overlap = {tuple(subs) for subs in sub_ls} & {tuple(subs) for subs in sub_ts}
+    for subs in sorted(overlap):
+        logger.warning(f'\nWarning: LS and TS overlap for: {list(subs)} - '
+                       f'You might want to consider checking the provided '
+                       f'datasets for multiple entries.')
 
     tot_sub_ls.append(sub_ls)
     tot_values_ls.append(values_ls)

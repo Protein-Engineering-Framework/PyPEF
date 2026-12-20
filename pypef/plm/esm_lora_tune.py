@@ -1,5 +1,7 @@
 # PyPEF - Pythonic Protein Engineering Framework
 # https://github.com/niklases/PyPEF
+# SPDX-FileCopyrightText: 2021-2026 Niklas Siedhoff
+# SPDX-License-Identifier: GPL-3.0-or-later
 
 # Using (training, testing/infering) ESM model(s) (e.g. ESM1v and ESM2) published under
 # MIT License

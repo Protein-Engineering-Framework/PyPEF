@@ -1,5 +1,7 @@
 # PyPEF - Pythonic Protein Engineering Framework
 # https://github.com/niklases/PyPEF
+# SPDX-FileCopyrightText: 2021-2026 Niklas Siedhoff
+# SPDX-License-Identifier: GPL-3.0-or-later
 
 
 import logging
@@ -16,7 +18,7 @@ from pypef.utils.variant_data import (
 )
 from pypef.utils.learning_test_sets import (
     csv_input, drop_rows, get_variants, make_sub_ls_ts,
-    make_sub_ls_ts_randomly, make_fasta_ls_ts
+    make_sub_ls_ts_randomly, make_fasta_ls_ts, log_wt_identical_variants
 )
 from pypef.utils.prediction_sets import (
     make_fasta_ps, make_recombinations_double, make_recombinations_triple,
@@ -38,17 +40,41 @@ def run_pypef_utils(arguments):
         wt_sequence = get_wt_sequence(arguments['--wt'])
         t_drop = float(arguments['--drop'])
         ls_proportion = arguments['--ls_proportion']
+        seed = arguments['--seed']
         logger.info(f'Length of provided sequence: {len(wt_sequence)} amino acids.')
         if True in [
-            arguments['--random'], arguments['--modulo'], 
+            arguments['--random'], arguments['--modulo'],
             arguments['--cont'], arguments['--plot']
         ]:
-            logger.info(f'Ignoring set proportion (--ls_proportion).')
+            logger.info(f'Ignoring set proportion (--ls_proportion). '
+                        f'Five-fold split random seed: {seed}.')
         else:
-            logger.info(f'Training set proportion (--ls_proportion): {ls_proportion}.')
+            if ls_proportion is not None and not 0.0 < ls_proportion <= 1.0:
+                raise ValueError("The learning set proportion (--ls_proportion) must be "
+                                 f"greater than 0 and at most 1, got {ls_proportion}.")
+            logger.info(f'Training set proportion (--ls_proportion): {ls_proportion} '
+                        f'(random seed: {seed}).')
             
         df = drop_rows(arguments['--input'], amino_acids, t_drop, 
-                       arguments['--sep'], arguments['--mutation_sep'])
+                       arguments['--sep'], arguments['--mutation_sep'],
+                       fitness_key=arguments.get('--fitness_key'),
+                       variant_key=arguments.get('--variant_key'),
+                       sequence_key=arguments.get('--sequence_key'))
+        if df.empty:
+            raise ValueError("No variants remain after filtering. Check the fitness column "
+                             "(--fitness_key), fitness threshold and mutation format.")
+        if arguments.get('--sequence_key'):
+            substitutions = [
+                ['WT'] if variant.lower() in ('wt', 'wild_type')
+                else variant.split(arguments['--mutation_sep'])
+                for variant in df.iloc[:, 0]
+            ]
+            _, _, expected_sequences = get_seqs_from_var_name(wt_sequence, substitutions)
+            for variant, supplied, expected in zip(
+                    df.iloc[:, 0], df.iloc[:, 2], expected_sequences):
+                if not isinstance(supplied, str) or supplied.strip().upper() != expected:
+                    raise ValueError(f"CSV sequence for {variant!r} does not match WT/mutations.")
+        log_wt_identical_variants(df.iloc[:, 0], arguments['--mutation_sep'])
         no_rnd = arguments['--numrnd']
         single_variants, single_values, higher_variants, higher_values = get_variants(
             df, amino_acids, wt_sequence, arguments['--mutation_sep']
@@ -60,7 +86,7 @@ def run_pypef_utils(arguments):
             arguments['--random'], arguments['--modulo'], 
             arguments['--cont'], arguments['--plot']
         ]:
-            ds = DatasetSplitter(df, mutation_separator=arguments['--mutation_sep'])
+            ds = DatasetSplitter(df, mutation_separator=arguments['--mutation_sep'], seed=seed)
             if arguments['--random']:
                 train_data, test_data = ds.get_random_df_split_data(include_multis=True)
                 cv_technique = 'random'
@@ -102,8 +128,8 @@ def run_pypef_utils(arguments):
         else:
             sub_ls, val_ls, sub_ts, val_ts = make_sub_ls_ts(
                 single_variants, single_values, 
-                higher_variants, higher_values, 
-                ls_proportion
+                higher_variants, higher_values,
+                ls_proportion, seed
             )
             logger.info('Tip: You can edit your LS and TS datasets just by '
                         'cutting/pasting between the LS and TS fasta datasets.')
@@ -120,7 +146,10 @@ def run_pypef_utils(arguments):
                     sub_ls, val_ls, sub_ts, val_ts = make_sub_ls_ts_randomly(
                         single_variants, single_values,
                         higher_variants, higher_values,
-                        ls_proportion
+                        ls_proportion,
+                        # Vary the seed over the random sets to get different
+                        # (but reproducible) splits
+                        None if seed is None else seed + random_set_counter
                     )
                     make_fasta_ls_ts('LS_default_random_' + str(random_set_counter) + '.fasl', wt_sequence, sub_ls, val_ls)
                     make_fasta_ls_ts('TS_default_random_' + str(random_set_counter) + '.fasl', wt_sequence, sub_ts, val_ts)
@@ -209,7 +238,7 @@ def run_pypef_utils(arguments):
             arguments['--qirecomb'], arguments['--ddiverse'], arguments['--tdiverse'],
             arguments['--qdiverse'], arguments['--ssm']
         ]:
-            logger.info(f'Making prediction set fasta file from {csv_file}...\n')
+            logger.info(f'Making prediction set fasta file from {csv_file}...')
             make_fasta_ps(
                 filename=f'{get_basename(csv_file)}_prediction_set.fasta',
                 wt=wt_sequence,
@@ -384,7 +413,8 @@ def run_pypef_utils(arguments):
             wt_seq=get_wt_sequence(arguments['--wt']),
             model=arguments['--llm'],
             pdb=arguments['--pdb'],
-            params_file=arguments['--params']
+            params_file=arguments['--params'],
+            seed=arguments['--seed']
         )
     else:
         raise RuntimeError("Unknown run option!")

@@ -1,5 +1,7 @@
 # PyPEF - Pythonic Protein Engineering Framework
 # https://github.com/niklases/PyPEF
+# SPDX-FileCopyrightText: 2021-2026 Niklas Siedhoff
+# SPDX-License-Identifier: GPL-3.0-or-later
 
 
 import pandas as pd
@@ -22,7 +24,8 @@ class DatasetSplitter:
             n_cv: int | None = None,
             mutation_column: str | None = None,
             mutation_separator: str | None = None,
-            csv_separator: str | None = None
+            csv_separator: str | None = None,
+            seed: int | None = None
     ):
         self.df_or_csv_file = df_or_csv_file
         self.mutation_column = mutation_column
@@ -35,6 +38,9 @@ class DatasetSplitter:
         if n_cv is None:
             n_cv = 5
         self.n_cv = n_cv
+        if seed is None:
+            seed = 42  # Default seed, keeping the five-fold splits reproducible
+        self.seed = seed
         if type(df_or_csv_file) == pd.DataFrame:
             self.df = self.df_or_csv_file
             self.fig_path = path.abspath('CV_split_pos_aa_distr.png')
@@ -66,7 +72,7 @@ class DatasetSplitter:
         if single_mut_idxs:   
             self.df_singles = self.df.loc[single_mut_idxs, :]
             self.df_singles.index.name = 'old_index'
-            self.df_singles.reset_index(inplace=True)  # Keeping the index copy of the full old df
+            self.df_singles = self.df_singles.reset_index()  # Keeping the index copy of the full old df
             self.df_singles['old_index'] = self.df_singles.pop('old_index')  # Move to end (last column)
             if self.df_singles.size != self.df.size:
                 logger.info(  #(TODO): For now, removing double or higher mutated variants (keep in future?!)..
@@ -80,7 +86,9 @@ class DatasetSplitter:
             variants = self.df_singles[self.mutation_column].to_list()
         self.df_singles['variant_pos'] = [int(v[1:-1]) for v in variants]
         self.df_singles['substitutions'] = [v[-1] for v in variants]
-        self.df_singles.sort_values(['variant_pos', 'substitutions'], ascending=[True, True], inplace=True)
+        self.df_singles = self.df_singles.sort_values(
+            ['variant_pos', 'substitutions'], ascending=[True, True]
+        )
         self.min_pos, self.max_pos = self.df_singles['variant_pos'].to_numpy()[0], self.df_singles['variant_pos'].to_numpy()[-1]
 
     def get_old_index(self, new_indices: list):
@@ -95,7 +103,7 @@ class DatasetSplitter:
     def split_random(self):
         self.random_splits_train_indices_combined = []
         self.random_splits_test_indices_combined = []
-        kf = KFold(n_splits=self.n_cv, shuffle=True, random_state=42)
+        kf = KFold(n_splits=self.n_cv, shuffle=True, random_state=self.seed)
         for i_train, i_test in kf.split(range(self.df_singles.shape[0])):
             self.random_splits_train_indices_combined.append(i_train)
             self.random_splits_test_indices_combined.append(i_test)
@@ -154,7 +162,7 @@ class DatasetSplitter:
     def split_random_single_and_multi(self):
         self.random_splits_train_indices_combined_multi = []
         self.random_splits_test_indices_combined_multi = []
-        kf = KFold(n_splits=self.n_cv, shuffle=True, random_state=42)
+        kf = KFold(n_splits=self.n_cv, shuffle=True, random_state=self.seed)
         for i_train, i_test in kf.split(range(self.df.shape[0])):
             self.random_splits_train_indices_combined_multi.append(i_train)
             self.random_splits_test_indices_combined_multi.append(i_test)

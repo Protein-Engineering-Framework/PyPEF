@@ -1,5 +1,6 @@
 
 import os
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
 import gc
 import time
 import warnings
@@ -14,18 +15,23 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from Bio import SeqIO, BiopythonParserWarning
 
-from pypef.plm.inference import esm_setup, plm_inference, prosst_setup, tokenize_sequences
 warnings.filterwarnings(action='ignore', category=BiopythonParserWarning)
 
 import sys  # Use local directory PyPEF files
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
 from pypef.dca.gremlin_inference import GREMLIN
 from pypef.plm.esm_lora_tune import get_esm_models
+from pypef.plm.inference import esm_setup, plm_inference, prosst_setup, tokenize_sequences
 from pypef.plm.prosst_lora_tune import get_prosst_models, get_structure_quantizied
-from pypef.utils.variant_data import get_seqs_from_var_name, check_alignment, shift_and_trim_vars_seqs
+from pypef.utils.variant_data import (
+    get_seqs_from_var_name, check_alignment, shift_and_trim_vars_seqs, crop_pdb_to_alignment
+)
 from pypef.utils.helpers import get_vram, get_device
 from pypef.hybrid.hybrid_model import (
     DCALLMHybridModel, get_delta_e_statistical_model
+)
+from pypef.plm.pmpnn.get_cond_probs import (
+    run_protein_mpnn_conditional, load_conditional_log_probs, score_sequences_from_probs
 )
 from pypef.utils.split import DatasetSplitter
 from pypef import __version__
@@ -41,17 +47,33 @@ handler.setFormatter(formatter)
 package_logger.addHandler(handler)
 
 JUST_PLOT_RESULTS = False
+# Quick test run: only compute these datasets (numbers as in the 'No.' column, starting at 1),
+# e.g. (81, 182) for a single-substituted dataset and a multi-substituted one (random splits
+# on all variants, modulo and continuous splits on its single-substituted variants).
+# Results and plots get a '_small_test' suffix and are recomputed from scratch on every run.
+# None runs the full benchmark.
+SMALL_TEST_SET = None  # (81, 182)
 
 ESM_MODEL = 'facebook/esm2_t33_650M_UR50D'
 ESM_REVISION = None
 PROSST_REVISION = "e94ffee7846d7f55c1bf5efa8ec7372a336ac4b8"
-HYBRID_MODELS = ['DCA hybrid', 'DCA+ESM hybrid', 'DCA+ProSST hybrid', 'DCA+ESM+ProSST hybrid']
-ZERO_SHOT_MODELS = ['DCA', 'ESM', 'ProSST']
 CATEGORIES = ['Random', 'Modulo', 'Continuous']
 N_CV = 5
+# Single zero-shot predictors, each PLM as hybrid on top of DCA, and the combination of all
+PLMS = ('ESM', 'ProSST', 'PMPNN')
+ZERO_SHOT_MODELS = ['DCA'] + list(PLMS)
+HYBRID_COMBOS = [
+    ('DCA hybrid', ()),
+    ('DCA+ESM hybrid', ('esm',)),
+    ('DCA+ProSST hybrid', ('prosst',)),
+    ('DCA+PMPNN hybrid', ('pmpnn',)),
+    ('DCA+ESM+ProSST+PMPNN hybrid', ('esm', 'prosst', 'pmpnn')),
+]
+HYBRID_MODELS = [label for label, _plms in HYBRID_COMBOS]
+PMPNN_CMAP = 'YlOrBr'
 
-
-def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested_is: list = []):
+def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested_is: list = [],
+                         only_is: list | None = None):
     # Get cpu, gpu or mps device for training.
     device = get_device()
     print(f"Using {device.upper()} device")
@@ -69,11 +91,15 @@ def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested
     get_vram()
     plt.figure(figsize=(40, 12))
     numbers_of_datasets = [i + 1 for i in range(len(mut_data.keys()))]
+    is_to_run = [
+        i for i in range(len(mut_data))
+        if i >= start_i and i not in already_tested_is and (only_is is None or i in only_is)
+    ]
     for i, (dset_key, dset_paths) in enumerate(mut_data.items()):
-        if i >= start_i and i not in already_tested_is:
+        if i in is_to_run:
             start_time = time.time()
-            print(f'\n{i+1}/{len(mut_data.items())}\n'
-                  f'===============================================================')
+            print(f'\n==== DATASET {is_to_run.index(i) + 1}/{len(is_to_run)}: '
+                  f'No. {i + 1} {dset_key} ====')
             csv_path = dset_paths['CSV_path']
             msa_path = dset_paths['MSA_path']
             wt_seq = dset_paths['WT_sequence']
@@ -144,7 +170,28 @@ def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested
                         alignment_mapping=mapping,
                         msa_start=msa_start
                     )
+                    if len(pdb_trimmed_seqs) != len(fitnesses):
+                        # The CV split indices refer to the rows of the input CSV, so dropped
+                        # variants would assign the wrong fitnesses to the sequences
+                        n_dropped = len(fitnesses) - len(pdb_trimmed_seqs)
+                        print(f'Dropped {n_dropped} variants when trimming to the PDB, '
+                              f'skipping dataset...')
+                        with open(out_results_csv, 'a') as fh:
+                            fh.write(
+                                f'{numbers_of_datasets[i]},{dset_key},{len(variants_orig)},'
+                                f'{max_muts},Dropped {n_dropped} variants when trimming to PDB\n'
+                            )
+                        continue
                     variants = pdb_vars
+                    if mapping['end_pdb'] - mapping['start_pdb'] != len(pdb_seq):
+                        # Crop the PDB to the common region so that the structure matches
+                        # the modeled sequence for both ProSST and PMPNN
+                        cropped_pdb = os.path.join(
+                            os.path.dirname(__file__), 'cropped_pdbs', f'{dset_key}.pdb')
+                        os.makedirs(os.path.dirname(cropped_pdb), exist_ok=True)
+                        pdb = crop_pdb_to_alignment(pdb, cropped_pdb, mapping)
+                        print(f"Cropped PDB to residues {mapping['start_pdb'] + 1}-"
+                              f"{mapping['end_pdb']}: {pdb}")
                     print(f"Shifted variants. PDB-trimmed length: {len(pdb_trimmed_seqs[0])}, "
                           f"GREMLIN length: {len(gremlin_seqs[0])}")
                 else:
@@ -195,7 +242,8 @@ def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested
                 print(f'ESM (unsupervised performance): '
                       f'{spearmanr(fitnesses, y_esm.cpu())[0]:.3f}')
                 esm_unopt_perf = spearmanr(fitnesses, y_esm.cpu())[0]
-            except RuntimeError:
+            except RuntimeError as e:
+                print(f'ESM failed: {e}')
                 esm_unopt_perf = np.nan
             # ProSST unsupervised (uses PDB-trimmed sequences)
             try:
@@ -221,8 +269,22 @@ def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested
                 print(f'ProSST (unsupervised performance): '
                       f'{spearmanr(fitnesses, y_prosst.cpu())[0]:.3f}')
                 prosst_unopt_perf = spearmanr(fitnesses, y_prosst.cpu())[0]
-            except RuntimeError:
+            except RuntimeError as e:
+                print(f'ProSST failed: {e}')
                 prosst_unopt_perf = np.nan
+
+            # PMPNN unsupervised (structure-only, uses PDB-trimmed sequences)
+            try:
+                pmpnn_log_probs = load_conditional_log_probs(
+                    run_protein_mpnn_conditional(pdb, seed=42), pdb_trimmed_wt)
+                y_pmpnn = score_sequences_from_probs(
+                    pmpnn_log_probs, pdb_trimmed_seqs, pdb_trimmed_wt)
+                pmpnn_unopt_perf = spearmanr(fitnesses, y_pmpnn)[0]
+                print(f'PMPNN (unsupervised performance): {pmpnn_unopt_perf:.3f}')
+            except (RuntimeError, ValueError, KeyError) as e:
+                print(f'PMPNN failed: {e}')
+                pmpnn_log_probs, y_pmpnn = None, None
+                pmpnn_unopt_perf = np.nan
 
             if np.isnan(esm_unopt_perf) and np.isnan(prosst_unopt_perf):
                 print('Both LLM\'s had RunTimeErrors, skipping dataset...')
@@ -230,12 +292,16 @@ def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested
 
             ds = DatasetSplitter(df_or_csv_file=csv_path, n_cv=N_CV, mutation_separator=mut_sep)
             ds.plot_distributions()
-            if max_muts >= 2:  # Only using random cross-validation splits
-                print("Only performing random splits as data contains multi-substituted variants...")
-                target_split_indices = [ds.get_random_single_multi_split_indices()]
-            else:              # Using random, modulo, continuous CV splits
+            # Random, modulo, and continuous CV splits; the indices refer to the rows of the input CSV.
+            # As for the official ProteinGym folds, modulo and continuous splits only use the
+            # single-substituted variants of a dataset
+            target_split_indices = ds.get_all_split_indices()
+            if max_muts >= 2:
+                print("Multi-substituted variants found: performing random splits on all variants "
+                      "and modulo and continuous splits on the single-substituted variants...")
+                target_split_indices[0] = ds.get_random_single_multi_split_indices()
+            else:
                 print("Only single substituted variants found, performing random, modulo, and continuous data splits...")
-                target_split_indices = ds.get_all_split_indices()
             temp_results = {}
             for c in CATEGORIES:
                 temp_results[c] = {}
@@ -243,7 +309,6 @@ def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested
                     temp_results[c][f'Split {s}'] = {}
                     for m in ZERO_SHOT_MODELS + HYBRID_MODELS:
                         temp_results[c][f'Split {s}'][m] = np.nan
-            llm_dict_esm = llm_dict_prosst = llm_dict_ensemble = None
             for i_category, (train_indices, test_indices) in enumerate(target_split_indices):
                 category = CATEGORIES[i_category]
                 print(f'~~~ Category: {category} ~~~')
@@ -264,11 +329,6 @@ def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested
                               f"cannot split the data in N_Train = {train_size} and N_Test "
                               f"(N_Total - N_Train) [Excepted error: {e}].")
                         continue
-                    if llm_dict_esm is not None:
-                        llm_dict_esm = llm_dict_prosst = llm_dict_ensemble = None
-                        gc.collect()
-                        torch.cuda.empty_cache()
-
                     print(f'        Train: {len(np.array(y_train))} --> Test: {len(np.array(y_test))}')
                     if len(y_test) <= 50:
                         print(f"        Only {len(fitnesses)} in total, splitting the data "
@@ -286,7 +346,6 @@ def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested
                             wt_seq=pdb_trimmed_wt, pdb_file=pdb, sequences=list(pdb_train_seqs),
                             seed=42, revision=PROSST_REVISION, device=device, verbose=True
                     )
-                    llm_dict_ensemble = {**llm_dict_esm, **llm_dict_prosst}
 
                     y_test_pred_dca = get_delta_e_statistical_model(x_dca_test, x_wt)
                     temp_results[category][f'Split {i_split}'].update({'DCA': spearmanr(y_test, y_test_pred_dca)[0]})
@@ -316,35 +375,46 @@ def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested
                     ).cpu()
                     temp_results[category][f'Split {i_split}'].update({'ProSST': spearmanr(y_test, y_test_pred_prosst)[0]})
                     print(f'        ProSST ZeroShot (split {i_split + 1}) performance: {spearmanr(y_test, y_test_pred_prosst)[0]:.3f}')
+                    if y_pmpnn is not None:
+                        y_test_pred_pmpnn = np.asarray(y_pmpnn)[test_i]
+                        temp_results[category][f'Split {i_split}'].update(
+                            {'PMPNN': spearmanr(y_test, y_test_pred_pmpnn)[0]})
+                        print(f'        PMPNN ZeroShot (split {i_split + 1}) performance: '
+                              f'{spearmanr(y_test, y_test_pred_pmpnn)[0]:.3f}')
 
-                    for i_m, method in enumerate([None, llm_dict_esm, llm_dict_prosst, llm_dict_ensemble]):
-                        m_str = HYBRID_MODELS[i_m]
+                    for m_str, plms in HYBRID_COMBOS:
+                        print(f'\n        +++ {m_str} (split {i_split + 1}) +++')
+                        if 'pmpnn' in plms and pmpnn_log_probs is None:
+                            print(f'        {m_str}: no PMPNN conditional probabilities, skipping...')
+                            continue
+                        llm_model_input, x_llm_test_dict = {}, {}
+                        if 'esm' in plms:
+                            llm_model_input.update(llm_dict_esm)
+                            x_llm_test_dict.update({'esm': np.asarray(x_llm_test_esm)})
+                        if 'prosst' in plms:
+                            llm_model_input.update(llm_dict_prosst)
+                            x_llm_test_dict.update({'prosst': np.asarray(x_llm_test_prosst)})
                         try:
-                            gauss_opt = (method is not None)
                             hm = DCALLMHybridModel(
                                 x_train_dca=np.array(x_dca_train),
                                 y_train=y_train,
-                                llm_model_input=method,
+                                llm_model_input=llm_model_input or None,
                                 x_dca_wt=x_wt,
                                 sequences=list(pdb_train_seqs),
                                 wt_sequence=pdb_trimmed_wt,
-                                gauss_opt=gauss_opt,
+                                # Gaussian process optimization of the PLM (incl. PMPNN) predictors
+                                gauss_opt=bool(plms),
                                 lora_train=False,
+                                pmpnn_conditional_probs=pmpnn_log_probs if 'pmpnn' in plms else None,
                                 pdb_struct=pdb,
                                 splitting_scheme='block-random',
                                 batch_size=5,
                                 seed=42,
                                 verbose=False
                             )
-                            x_llm_test_dict = [
-                                None,
-                                {'esm': np.asarray(x_llm_test_esm)},
-                                {'prosst': np.asarray(x_llm_test_prosst)},
-                                {'esm': np.asarray(x_llm_test_esm), 'prosst': np.asarray(x_llm_test_prosst)}
-                            ][i_m]
                             y_test_pred, indiv_preds = hm.hybrid_prediction(
                                 x_dca=np.array(x_dca_test),
-                                x_llm_dict=x_llm_test_dict,
+                                x_llm_dict=x_llm_test_dict or None,
                                 sequences=list(pdb_test_seqs)
                             )
                             print(f'        Individual model performances:')
@@ -356,6 +426,9 @@ def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested
                         except RuntimeError as e:  # modeling_prosst.py in forward
                             print(f'        {m_str} RuntimeError: {e}')
                             continue
+                    # Release this split's PLM copies (also referenced by the hybrid model)
+                    # before the next esm_setup/prosst_setup loads new ones
+                    hm = llm_dict_esm = llm_dict_prosst = None
                     gc.collect()
                     torch.cuda.empty_cache()
 
@@ -363,7 +436,7 @@ def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested
 
             with open(out_results_csv, 'a') as fh:
                 line = (f'{numbers_of_datasets[i]},{dset_key},{len(variants_orig)},{max_muts},'
-                        f'{dca_unopt_perf},{esm_unopt_perf},{prosst_unopt_perf}')
+                        f'{dca_unopt_perf},{esm_unopt_perf},{prosst_unopt_perf},{pmpnn_unopt_perf}')
                 for cat in CATEGORIES:
                     for model in HYBRID_MODELS:
                         for s in range(N_CV):
@@ -374,8 +447,9 @@ def compute_performances(mut_data, mut_sep=':', start_i: int = 0, already_tested
 
 def _build_csv_header():
     """Build the CSV header string for the results file."""
-    header = ('No.,Dataset,N_Variants,N_Max_Muts,'
-              'Untrained_Performance_DCA,Untrained_Performance_ESM,Untrained_Performance_ProSST')
+    header = 'No.,Dataset,N_Variants,N_Max_Muts'
+    for model in ZERO_SHOT_MODELS:
+        header += f',Untrained_Performance_{model}'
     for cat in CATEGORIES:
         for model in HYBRID_MODELS:
             model_col = model.replace(' ', '_')
@@ -390,16 +464,19 @@ def plot_csv_data(csv, plot_name):
     red_colors = mpl.colormaps['Reds'](np.linspace(0.3, 0.9, 4))
     green_colors = mpl.colormaps['Greens'](np.linspace(0.3, 0.9, 4))
     purple_colors = mpl.colormaps['Purples'](np.linspace(0.3, 0.9, 4))
-    plt.figure(figsize=(24, 12))
+    pmpnn_colors = mpl.colormaps[PMPNN_CMAP](np.linspace(0.3, 0.9, 4))
+    plt.figure(figsize=(30, 12))
     sns.set_style("whitegrid")
     df = pd.read_csv(csv, sep=',')
     df_mean = pd.DataFrame()
     print(df)
+    # Each single predictor's DCA hybrid and the combination of all predictors
     color_map = {
         'DCA_hybrid': blue_colors,
         'DCA+ESM_hybrid': green_colors,
         'DCA+ProSST_hybrid': red_colors,
-        'DCA+ESM+ProSST_hybrid': purple_colors,
+        'DCA+PMPNN_hybrid': pmpnn_colors,
+        'DCA+ESM+ProSST+PMPNN_hybrid': purple_colors,
     }
     palette = []
     for method, colors in color_map.items():
@@ -416,6 +493,8 @@ def plot_csv_data(csv, plot_name):
         df_mean, saturation=0.4, palette=palette
     )
     sns.swarmplot(df_mean, color='black')
+    # Thin guide lines behind the violins to match the rotated x-labels to their violins
+    plot.vlines(range(df_mean.shape[1]), -0.09, 1.09, colors='lightgray', linewidth=0.8, zorder=0)
     for n in range(0, df_mean.shape[1]):
         plt.text(
             n + 0.15, -0.075,
@@ -449,12 +528,27 @@ if __name__ == '__main__':
     combined_mut_data.update(h_mut_data)
 
     os.makedirs(os.path.join(os.path.dirname(__file__), 'results'), exist_ok=True)
+    test_suffix = '_small_test' if SMALL_TEST_SET else ''
     out_results_csv = os.path.join(
-        os.path.dirname(__file__), f'results/dca_esm_and_hybrid_5cv-split_results_v{version}.csv'
+        os.path.dirname(__file__),
+        f'results/dca_esm_and_hybrid_5cv-split_results_v{version}{test_suffix}.csv'
     )
-    if os.path.exists(out_results_csv):
+    if SMALL_TEST_SET and not JUST_PLOT_RESULTS:
+        print(f'\nSmall test run, (re-)creating {out_results_csv} for datasets:')
+        for n in SMALL_TEST_SET:
+            print(f'{n} {list(combined_mut_data.keys())[n - 1]}')
+        with open(out_results_csv, 'w') as fh:
+            fh.write(_build_csv_header())
+        start_i = 0
+        already_tested_is = []
+    elif os.path.exists(out_results_csv):
         print(f'\nReading existing file {out_results_csv}...')
         df = pd.read_csv(out_results_csv, sep=',')
+        if df.empty:
+            raise SystemError(
+                f"DataFrame from read CSV '{out_results_csv}' is empty, "
+                f"cannot plot performances."
+            )
         print(df)
         try:
             start_i = df['No.'].to_list()[-1]
@@ -483,7 +577,8 @@ if __name__ == '__main__':
         compute_performances(
             mut_data=combined_mut_data,
             start_i=start_i,
-            already_tested_is=already_tested_is
+            already_tested_is=already_tested_is,
+            only_is=[n - 1 for n in SMALL_TEST_SET] if SMALL_TEST_SET else None
         )
 
     with open(out_results_csv, 'r') as fh:
@@ -505,10 +600,11 @@ if __name__ == '__main__':
                 and not line.split(',')[4].startswith('PDBseq neq WTseq')
                 and not line.split(',')[4].startswith('Sequence too long')
                 and not line.split(',')[4].startswith('More than')
+                and not line.split(',')[4].startswith('Dropped')
             ):
                 fh2.write(line)
 
     plot_csv_data(
         csv=clean_out_results_csv, 
-        plot_name=os.path.join(os.path.dirname(__file__), f'crossval_mut_performance_violin_v{version}.png')
+        plot_name=os.path.join(os.path.dirname(__file__), f'crossval_mut_performance_violin_v{version}{test_suffix}.png')
     )

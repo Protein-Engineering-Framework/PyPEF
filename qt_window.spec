@@ -45,6 +45,12 @@ _collect_all_pkgs = [
     'adjustText',
     'schema',
     'Bio',              # biopython
+    # transformers >= 5 imports `kernels` at import time whenever it is
+    # installed (integrations/hub_kernels.py, guarded by is_kernels_available()),
+    # and kernels reads _internals/python_depends.json next to its own module at
+    # import time. Without that data file the frozen GUI dies on startup with
+    # "Cannot load dependency data, is `kernels` correctly installed?".
+    'kernels',
 ]
 for _pkg in _collect_all_pkgs:
     _d, _b, _h = collect_all(_pkg)
@@ -105,6 +111,10 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
+    # Triton can never work in a frozen build: it JIT-compiles its CUDA driver shim at runtime and
+    # there are no Python headers / C compiler in the bundle, so it fails with
+    # "_internal/triton/backends/nvidia/driver/driver.c:9:10: fatal error: Python.h".
+    #   excludes=['PyQt5', 'tensorboard', 'triton'],
     excludes=['PyQt5', 'tensorboard'],
     noarchive=False,
     optimize=0,

@@ -1,5 +1,8 @@
 # PyPEF - Pythonic Protein Engineering Framework
 # https://github.com/niklases/PyPEF
+# SPDX-FileCopyrightText: 2024 Peter Mørch Groth and Mads Herbert Kerrn
+# SPDX-FileCopyrightText: 2021-2026 Niklas Siedhoff
+# SPDX-License-Identifier: MIT AND GPL-3.0-or-later
 
 # Using adapted Kermut code published under MIT License; 
 # available at https://github.com/petergroth/kermut

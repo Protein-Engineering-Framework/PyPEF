@@ -1,5 +1,7 @@
 # PyPEF - Pythonic Protein Engineering Framework
 # https://github.com/niklases/PyPEF
+# SPDX-FileCopyrightText: 2021-2026 Niklas Siedhoff
+# SPDX-License-Identifier: GPL-3.0-or-later
 
 """
 Main modules for regression/ML including feature generation
@@ -458,7 +460,7 @@ def cv_regression_options(regressor: str) -> GridSearchCV:
         regressor_ = GridSearchCV(Ridge(), param_grid=params, cv=5)
 
     elif regressor == 'lasso' or regressor == 'l1':
-        # Lasso model fit with Least Angle Regression a.k.a. Lars.
+        # Linear regression with an L1 prior as regularizer (sklearn Lasso).
         # Performs L1 regularization, i.e., adds penalty equivalent to absolute value of the magnitude of coefficients
         # min(w): ||y - Xw||^2_2 + alpha*||w||_1
         # Provides sparse solutions: computationally efficient as features with zero coefficients can be ignored

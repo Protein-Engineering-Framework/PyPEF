@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]  # >= 77 for PEP 639 SPDX license metadata
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -13,7 +13,14 @@ A tool for performing data-driven protein engineering by building, testing, and 
 inferring machine learning models trained on protein variant fitness data.\
 """
 requires-python = ">=3.10"
-license = { text = "CC BY-SA 4.0" }
+license = "GPL-3.0-or-later"
+license-files = [
+    "LICENSE.md",
+    "pypef/plm/pmpnn/LICENSE",                            # ProteinMPNN (MIT)
+    "pypef/gaussian_process/kermut/LICENSE",              # Kermut (MIT)
+    "pypef/plm/prosst_structure/LICENSE_pytorch_scatter", # PyTorch Scatter (MIT)
+    "pypef/plm/prosst_structure/LICENSE_prosst_66a0f16",  # ProSST at snapshot 66a0f16 (GPL-3.0)
+]
 keywords = ["Pythonic Protein Engineering Framework"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -40,6 +47,7 @@ dependencies = [
     "schema",
     "pathos",
     "peft",
+    "transformers>=4.40.0",
     "nvidia-ml-py",
     "gpytorch",
     "huggingface_hub[hf_xet]",
@@ -72,6 +80,12 @@ pypef = [
     "ml/AAindex/*",
     "ml/AAindex/Refined_cluster_indices_r0.93_r0.97/*",
     "plm/prosst_structure/static/*",
+    "plm/pmpnn/vanilla_model_weights/*.pt",
+    "plm/pmpnn/soluble_model_weights/*.pt",
+    "plm/pmpnn/LICENSE",
+    "plm/prosst_structure/LICENSE_pytorch_scatter",
+    "plm/prosst_structure/LICENSE_prosst_66a0f16",
+    "gaussian_process/kermut/LICENSE",
     "gui/assets/*"
 ]
 
@@ -79,5 +93,16 @@ pypef = [
 markers = [
     "main_script_specific",
     "pip_specific",
-    "requires_gpu"
+    "requires_gpu",
+    "wheel_build",
+    "gui_slow: long-running GUI end-to-end runs with PLMs (opt-in: -m gui_slow)"
+]
+filterwarnings = [
+    # torch_geometric (up to 2.8.1, the current release) resolves type hints with the
+    # private typing._eval_type() without passing type_params; its Inspector runs for
+    # every MessagePassing subclass, so the ProSST structure encoder
+    # (pypef/plm/prosst_structure/encoder/layer.py) emits this hundreds of times per
+    # PLM test. Nothing to fix in PyPEF -- but Python 3.15 turns the call into an
+    # error, so torch-geometric must not be pinned to <= 2.8.1 when moving to 3.15.
+    "ignore:Failing to pass a value to the 'type_params' parameter:DeprecationWarning",
 ]

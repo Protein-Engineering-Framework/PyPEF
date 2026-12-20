@@ -30,6 +30,19 @@ COPY pypef/ /app/pypef/
 
 RUN ["python", "-c", "import torch;print(torch.__version__)"]
 
+# PyPEF torch.compile's the ProSST structure quantizer, i.e. Triton generates the
+# GPU kernels. Triton 3.10 switches the default of its floating-point fusion from
+# enabled to disabled, which changes the quantizer's numerics (and thus ProSST
+# scores) between Triton versions. Pinning it keeps results comparable and
+# silences Triton's TRITON_DEFAULT_FP_FUSION warning.
+ENV TRITON_DEFAULT_FP_FUSION=1
+
+# Same environment as CI uses for its seeded runs and golden Spearman values:
+# a fixed hash seed and a deterministic cuBLAS workspace, so repeated runs of
+# the same command inside the container give identical results.
+ENV PYTHONHASHSEED=42
+ENV CUBLAS_WORKSPACE_CONFIG=:4096:8
+
 EXPOSE 5000
 
 # Not defining CMD["python", "/app/run.py"] as CMD/ENTRYPOINT herein 

@@ -1,5 +1,11 @@
 include README.md
 include requirements.txt
-include pypef/AAindex/*.txt
+recursive-include pypef/ml/AAindex *.txt
 include pypef/plm/prosst_structure/static/*.npy
 include pypef/plm/prosst_structure/static/*.pt
+include pypef/plm/pmpnn/vanilla_model_weights/*.pt
+include pypef/plm/pmpnn/soluble_model_weights/*.pt
+include pypef/plm/pmpnn/LICENSE
+include pypef/gaussian_process/kermut/LICENSE
+include pypef/plm/prosst_structure/LICENSE_pytorch_scatter
+include pypef/plm/prosst_structure/LICENSE_prosst_66a0f16

@@ -1,5 +1,8 @@
 # PyPEF - Pythonic Protein Engineering Framework
 # https://github.com/niklases/PyPEF
+# SPDX-FileCopyrightText: 2024 Peter Mørch Groth and Mads Herbert Kerrn
+# SPDX-FileCopyrightText: 2021-2026 Niklas Siedhoff
+# SPDX-License-Identifier: MIT AND GPL-3.0-or-later
 
 # Using adapted Kermut code published under MIT License; 
 # available at https://github.com/petergroth/kermut
@@ -30,7 +33,7 @@ def prepare_kermut_inputs(
     Handles internal structural alignment constraints using Kermut's specific Tokenizer.
     """
     if device is None:
-        device == get_device()
+        device = get_device()
     tokenizer = Tokenizer()
     x_kermut_toks = torch.stack([tokenizer(seq) for seq in seqs]).float()
     inputs = (x_kermut_toks.to(device), x_embed.to(device), x_zero_shot.to(device))

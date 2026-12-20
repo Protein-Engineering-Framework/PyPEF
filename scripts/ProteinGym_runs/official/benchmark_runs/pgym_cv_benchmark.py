@@ -4,6 +4,8 @@ Structured based on Kermut run script.
 """
 
 from pathlib import Path
+import gc
+import random
 import hydra
 import numpy as np
 import pandas as pd
@@ -18,16 +20,23 @@ warnings.filterwarnings(action='ignore', category=BiopythonParserWarning)
 
 from pypef.plm.esm_lora_tune import get_esm_models
 from pypef.plm.prosst_lora_tune import get_prosst_models
-from pypef.utils.variant_data import check_alignment, get_mismatches, get_seqs_from_var_name, shift_and_trim_vars_seqs
+from pypef.utils.variant_data import (
+    check_alignment, crop_pdb_to_alignment, get_mismatches, 
+    get_seqs_from_var_name, shift_and_trim_vars_seqs
+)
 from pypef.dca.gremlin_inference import GREMLIN, get_delta_e_statistical_model
 from pypef.hybrid.hybrid_model import DCALLMHybridModel
 from pypef.plm.inference import esm_setup, prosst_setup, tokenize_sequences
+from pypef.plm.pmpnn.get_cond_probs import run_protein_mpnn_conditional
 
 import logging
 package_logger = logging.getLogger('pypef')
 package_logger.setLevel(logging.INFO)
 handler = logging.StreamHandler()
-formatter = logging.Formatter('%(name)s - %(levelname)s - %(filename)s:%(lineno)d -- %(message)s')
+formatter = logging.Formatter(
+    "%(asctime)s.%(msecs)03d %(levelname)s %(filename)s:%(lineno)d -- %(message)s",
+    "%Y-%m-%d %H:%M:%S"
+)
 handler.setFormatter(formatter)
 package_logger.addHandler(handler)
 
@@ -43,12 +52,26 @@ def main(cfg: DictConfig) -> None:
     hybrid_model_split_scheme = cfg.hybrid_model_split_scheme   # 'random' or 'positional'
     loss_method = cfg.loss_method
     n_ensemble_splits = cfg.n_ensemble_splits
+    refit_full_train = cfg.get('refit_full_train', False)
+    clip_std_preds = cfg.get('clip_std_preds', None)
+    ridge_block_cv = cfg.get('ridge_block_cv', False)
+    prediction_cache_folder = cfg.get('prediction_cache_folder', None)
+    gp_standardize_targets = cfg.get('gp_standardize_targets', True)
+    gp_pmpnn_probs = cfg.get('gp_pmpnn_probs', False)
+    gp_lr = cfg.get('gp_lr', 0.05)
+    gauss_comb_plm_emb = cfg.get('gauss_comb_plm_emb', True)
+    gp_comb_all_zero_shot = cfg.get('gp_comb_all_zero_shot', True)
+    use_dca_ridge = cfg.get('use_dca_ridge', False)
     # Experiment settings
     split_method = cfg.split_method
     progress_bar = cfg.progress_bar
     llm = cfg.llm
     print(f"PLM(s): {llm}, internal hybrid model split scheme {hybrid_model_split_scheme}, "
-          f"loss_method={loss_method}, n_ensemble_splits={n_ensemble_splits}")
+          f"loss_method={loss_method}, n_ensemble_splits={n_ensemble_splits}, "
+          f"refit_full_train={refit_full_train}, clip_std_preds={clip_std_preds}, ridge_block_cv={ridge_block_cv}, "
+          f"gp_standardize_targets={gp_standardize_targets}, gp_pmpnn_probs={gp_pmpnn_probs}, gp_lr={gp_lr}, "
+          f"gauss_comb_plm_emb={gauss_comb_plm_emb}, gp_comb_all_zero_shot={gp_comb_all_zero_shot}, "
+          f"use_dca_ridge={use_dca_ridge}")
     sequence_col, target_col = "mutated_sequence", "DMS_score"
     assert cfg.split_method in ["fold_random_5", "fold_modulo_5", "fold_contiguous_5", "fold_rand_multiples"]
     use_multiples = True if cfg.split_method == "fold_rand_multiples" else False
@@ -136,8 +159,15 @@ def main(cfg: DictConfig) -> None:
         mapping = check_alignment(wt_msa_trimmed_sequence, pdb_seq)
         pdb_trimmed_common_sequence = mapping['common_seq']  # Use common sequence (WT (MSA-trimmed) seq trimmed to PDB seq)
         print(f"New WT sequence trimmed to common sequence/PDB sequence length): {len(pdb_trimmed_common_sequence)}")
-        print(mapping['identity'])
+        print(f"Seq. identity: {mapping['identity']:.2f}")
         print(mapping['alignment_obj'])
+        if mapping['end_pdb'] - mapping['start_pdb'] != len(pdb_seq):
+            # Crop PDB to the common region so structure and sequence lengths match
+            # Shared across split methods/models: the crop only depends on the PDB and the target sequence
+            cropped_pdb_file = output_scores_folder.parent / "cropped_pdbs" / f"{DMS_id}.pdb"
+            cropped_pdb_file.parent.mkdir(parents=True, exist_ok=True)
+            pdb_file = crop_pdb_to_alignment(pdb_file, cropped_pdb_file, mapping)
+            print(f"Cropped PDB to residues {mapping['start_pdb'] + 1}-{mapping['end_pdb']}: {pdb_file}")
         if mapping and mapping['identity']:
             # Perform the shift and trim
             pdb_vars, _orig_vars, sequences_msa_trimmed, pdb_trimmed_seqs = shift_and_trim_vars_seqs(
@@ -184,26 +214,21 @@ def main(cfg: DictConfig) -> None:
 
     df = df.reset_index(drop=True)
     gremlin_opt = True
-    if len(pdb_trimmed_common_sequence) > 2500:  # "BRCA2_HUMAN_Erwood_2022_HEK293T"
-        gremlin_opt = False
+    gremlin_device = None
+    if len(pdb_trimmed_common_sequence) > 1862:  # "BRCA1_HUMAN_Findlay_2018", "BRCA2_HUMAN_Erwood_2022_HEK293T"
+        gremlin_device = "cpu"
         print(
-            f'NOT RUNNING DCA-OPTIMIZATION DUE TO HIGH SEQUENCE LENGTH '
+            f'Using device {gremlin_device} for DCA due to high sequence length '
             f'(Length={len(pdb_trimmed_common_sequence)})! [GREMLIN DCA (MSA optimization)]...'
         )
+        if len(pdb_trimmed_common_sequence) > 1862:
+            gremlin_opt = False
+            print(
+                f'NOT RUNNING DCA DUE TO HIGH SEQUENCE LENGTH '
+                f'(Length={len(pdb_trimmed_common_sequence)})! [GREMLIN DCA (MSA optimization)]...'
+            )
     batch_size = 5
-    #elif len(pdb_trimmed_common_sequence) > 1024:  
-    #    # Unlike ESM-1v, ESM-2 models (like facebook/esm2_t33_650M_UR90S_1 
-    #    # or the larger 3B variant) use RoPE (Rotary Position Embeddings).
-    #    # RoPE does away with absolute position tables, allowing the 
-    #    # model to dynamically extrapolate and process sequences longer 
-    #    # than 1024 without throwing CUDA out-of-bounds errors.
-    #    # Or run ProSST solo...
-    #    gremlin_opt = True
-    #    batch_size = 1
-    #else:
-    #    gremlin_opt = True
-    #    batch_size = 5
-    #    print('GREMLIN DCA (MSA optimization)...')
+
     gremlin = GREMLIN(
         alignment=msa_file, opt_iter=100, optimize=gremlin_opt
     )
@@ -227,6 +252,15 @@ def main(cfg: DictConfig) -> None:
         unique_folds = df[split_method].unique()
     except KeyError as e:
         raise RuntimeError(f"KeyError: {e}. Available columns: {df.columns.to_list()}")
+
+    # ProteinMPNN conditional probabilities depend only on the structure and the seed, not on the
+    # CV split, so they are computed once per DMS instead of once per fold (identical result).
+    if "pmpnn" in llm.lower():
+        pmpnn_conditional_probs = run_protein_mpnn_conditional(
+            pdb_file, seed=seed
+        )
+    else:
+        pmpnn_conditional_probs = None
 
     for i, test_fold in enumerate(tqdm(unique_folds, disable=not progress_bar)):
         print(f'Split {i+1}/{len(unique_folds)}...')
@@ -265,13 +299,28 @@ def main(cfg: DictConfig) -> None:
         if len(pdb_trimmed_common_sequence) > 1500:
             llm_dict_train = None
             gauss_opt = False
-
         
         #if df.shape[0] >= 100000:  # Not CV-training the PLM on much data but just relying on DCA
         #    llm_kwargs = None      # Datasets: HIS7_YEAST_Pokusaeva_2019.csv
         #    x_llm_test = None
         #    print(f'\nSkipping LLM CV training for dataset {csv_substitutions_file} as it '
         #          f'would take up (too) much time...')
+
+        if pmpnn_conditional_probs is not None:
+            # Start the fold from an explicit global RNG state, exactly where the hoisted
+            # `run_pmpnn` used to reset it (hence gated on pmpnn: adding this to esm/prosst-only
+            # runs would change *their* behaviour). Per-fold reseeding also happens implicitly via
+            # `_set_seeds(seed)` in `get_esm_models` / `get_prosst_models`, so this is only load-
+            # bearing for a pmpnn-only run; it makes the intent visible in the others.
+            # The internal 66/34 subsplit does not depend on it
+            # (`random_state=self.seed`); what does is the GP's mini-batched training path
+            # (`torch.randperm` in kermut/gp/optimize_gp.py), taken when a GP training set exceeds
+            # `batch_threshold=2000`.
+            _pmpnn_seed = seed if seed is not None else 42  # as in `run_pmpnn`
+            torch.manual_seed(_pmpnn_seed)
+            random.seed(_pmpnn_seed)
+            np.random.seed(_pmpnn_seed)
+
         hm = DCALLMHybridModel(
             x_train_dca=np.array(x_dca_train),
             y_train=y_train,
@@ -282,10 +331,20 @@ def main(cfg: DictConfig) -> None:
             splitting_scheme=hybrid_model_split_scheme,
             lora_train=False,
             gauss_opt=gauss_opt,
+            gauss_comb_plm_emb=gauss_comb_plm_emb,
+            gp_comb_all_zero_shot=gp_comb_all_zero_shot,
+            use_dca_ridge=use_dca_ridge,
+            pmpnn_conditional_probs=pmpnn_conditional_probs,
             pdb_struct=pdb_file,
             batch_size=batch_size,
             seed=seed,
             n_ensemble_splits=n_ensemble_splits,
+            refit_full_train=refit_full_train,
+            clip_std_preds=clip_std_preds,
+            ridge_block_cv=ridge_block_cv,
+            gp_standardize_targets=gp_standardize_targets,
+            gp_pmpnn_probs=gp_pmpnn_probs,
+            gp_lr=gp_lr,
             n_epochs=None  # Only used if lora_train==True,
         )
         if len(pdb_trimmed_common_sequence) > 1500:
@@ -313,9 +372,40 @@ def main(cfg: DictConfig) -> None:
             x_llm_dict=llm_dict_test,
             sequences=s_test
         )
-        for k, v in predictors.items():
-            print(f"{k}: {spearmanr(y_test, v)[0]:.3f}")
+        # Per sub-model: test Spearman, ensemble weight and test predictions standardized with
+        # the statistics used by the hybrid model (shows sub-models extrapolating off-scale)
+        f_means, f_stds = getattr(hm, 'feature_means', None), getattr(hm, 'feature_stds', None)
+        for j, (k, v) in enumerate(predictors.items()):
+            line = f"{k}: {spearmanr(y_test, v)[0]:.3f}"
+            if f_means is not None:
+                z = (np.asarray(v) - f_means[j]) / (f_stds[j] + 1e-8)
+                line += f"  (beta={hm.all_betas[j]:.2e}, std. test pred mean={z.mean():.2f}, std={z.std():.2f})"
+            print(line)
         print(f"====> Hybrid Performance (Spearman corr.): {spearmanr(y_test, y_test_pred)[0]:.3f}\n")
+
+        if prediction_cache_folder is not None:
+            # Sub-model predictions on the weight-fitting set (ttest) and on the test fold,
+            # for offline evaluation of ensemble variants (see evaluate_prediction_cache.py)
+            wt_arr = np.array(list(pdb_trimmed_common_sequence))
+            first_pos = lambda seqs: np.array(
+                [int(np.argmax(np.array(list(s)) != wt_arr)) for s in seqs], dtype=int)
+            cache_path = (Path(prediction_cache_folder)
+                          / f"{split_method}/{llm}/{DMS_id}/fold_{test_fold}.npz")
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(
+                cache_path,
+                feature_names=np.array(list(predictors.keys())),
+                betas=np.asarray(hm.all_betas, dtype=float),
+                feature_means=np.asarray(hm.feature_means, dtype=float),
+                feature_stds=np.asarray(hm.feature_stds, dtype=float),
+                ols_slope=getattr(hm, 'ols_slope', 1.0), ols_intercept=getattr(hm, 'ols_intercept', 0.0),
+                y_ttest=hm.ttest_predictions['y'], p_ttest=hm.ttest_predictions['predictions'],
+                pos_ttest=first_pos(hm.ttest_predictions['sequences']),
+                y_test=np.asarray(y_test, dtype=float),
+                p_test=np.column_stack([np.asarray(v, dtype=float) for v in predictors.values()]),
+                pos_test=first_pos(s_test), mutant_test=df.loc[test_idx, "mutant"].to_numpy(dtype=str),
+                y_test_pred=np.asarray(y_test_pred, dtype=float), n_train=len(y_train),
+            )
 
         df_pred_fold = pd.DataFrame(
             {
@@ -329,6 +419,12 @@ def main(cfg: DictConfig) -> None:
             df_predictions = df_pred_fold
         else:
             df_predictions = pd.concat([df_predictions, df_pred_fold])
+
+        # Free this fold's hybrid model (GPs, PLM copies, training tensors) before the next
+        # fold builds its own; otherwise both are held on the GPU at the same time
+        hm = predictors = llm_dict_train = llm_dict_esm = llm_dict_prosst = None
+        gc.collect()
+        torch.cuda.empty_cache()
 
     df_predictions.to_csv(output_path, index=False)
     print(f"Saved prediction CSV to {output_path}.")

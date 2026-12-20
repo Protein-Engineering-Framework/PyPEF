@@ -14,6 +14,16 @@ output_scores_folder: model_scores/supervised_substitutions
 hybrid_model_split_scheme: "block-random"
 loss_method: "spearman-hybrid"
 n_ensemble_splits: 1
+refit_full_train: false  # refit supervised sub-models on the full training fold after weight fitting
+clip_std_preds: null     # clip standardized sub-model predictions to +-value (e.g. 4.0)
+ridge_block_cv: false    # DCA-Ridge alpha via CV over contiguous blocks of mutated positions
+gp_lr: 0.05              # learning rate of the GP hyperparameter optimization (Kermut: 0.1)
+gp_standardize_targets: true   # train the GPs on standardized targets (as Kermut)
+gp_pmpnn_probs: false    # ProteinMPNN instead of PLM amino acid probabilities in the PLM GPs' structure kernel
+gauss_comb_plm_emb: true       # additional GP on the concatenated embeddings of all PLMs
+gp_comb_all_zero_shot: true    # all zero-shot scores (PLMs, DCA, ProteinMPNN) in the combined GP's linear mean
+use_dca_ridge: false     # include the supervised DCA-Ridge model as an ensemble member
+prediction_cache_folder: null  # save per-fold sub-model predictions (ttest + test) for offline ensemble evaluation
 seed: 2026
 progress_bar: false
 overwrite: false

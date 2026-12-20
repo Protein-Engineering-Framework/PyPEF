@@ -1,5 +1,7 @@
 # PyPEF - Pythonic Protein Engineering Framework
 # https://github.com/niklases/PyPEF
+# SPDX-FileCopyrightText: 2021-2026 Niklas Siedhoff
+# SPDX-License-Identifier: GPL-3.0-or-later
 
 # docstring for argument parsing using docopts
 """
@@ -110,7 +112,7 @@ Helpful commands for data conversion
 -----------------------------------------------
 Creation of learning and test sets - splitting CSV variant-fitness data:
         pypef mklsts --wt WT_FASTA --input CSV_FILE
-            [--drop THRESHOLD] [--numrnd NUMBER]
+            [--drop THRESHOLD] [--numrnd NUMBER] [--ls_proportion LS_PROPORTION] [--seed SEED]
 
 Creation of prediction sets from CSV data (using single-substituted variant data):
         pypef mkps --wt WT_FASTA --input CSV_FILE
@@ -132,7 +134,8 @@ Usage:
     pypef mklsts --wt WT_FASTA --input CSV_FILE
         [--random] [--modulo] [--cont] [--plot]
         [--drop THRESHOLD] [--sep CSV_COLUMN_SEPARATOR] [--mutation_sep MUTATION_SEPARATOR]
-        [--numrnd NUMBER] [--ls_proportion LS_PROPORTION]
+        [--numrnd NUMBER] [--ls_proportion LS_PROPORTION] [--fitness_key FITNESS_KEY]
+        [--variant_key VARIANT_KEY] [--sequence_key SEQUENCE_KEY] [--seed SEED]
     pypef mkps --wt WT_FASTA [--input CSV_FILE]
         [--drop THRESHOLD] [--ssm] [--drecomb] [--trecomb] [--qarecomb] [--qirecomb]
         [--ddiverse] [--tdiverse] [--qdiverse]
@@ -142,7 +145,7 @@ Usage:
     pypef predict_ssm --wt WT_FASTA
         [--params PARAM_FILE]
         [--plm PLM] [--llm LLM]
-        [--pdb PDB_FILE]
+        [--pdb PDB_FILE] [--seed SEED]
     pypef save_msa_info --msa MSA_FILE --wt WT_FASTA
         [--opt_iter N_ITER]
     pypef encode --input CSV_FILE --encoding ENCODING_TECHNIQUE --wt WT_FASTA
@@ -160,12 +163,13 @@ Usage:
         [--ts TEST_SET] [--ps PREDICTION_SET]
         [--ls LEARNING_SET] [--label]
         [--plm PLM] [--llm LLM] [--pdb PDB_FILE] [--wt WT_FASTA]
-        [--lora] [--gauss_opt] [--gauss_comb]
+        [--lora] [--gauss_opt] [--gauss_comb] [--alpha ALPHA]
+        [--pmpnn] [--pmpnn_cond_probs NPZ_FILE]
         [--pmult] [--drecomb] [--trecomb] [--qarecomb] [--qirecomb]
                                           [--ddiverse] [--tdiverse] [--qdiverse] [--negative]
         [--threads THREADS] [--seed SEED]
     pypef hybrid directevo --wt WT_FASTA --params PARAM_FILE
-        [--model MODEL] [--plm PLM] [--llm LLM] [--pdb PDB_FILE]
+        [--model MODEL]
         [--input CSV_FILE] [--numiter NUM_ITER]
         [--numtraj NUM_TRAJ] [--temp TEMPERATURE]
         [--negative] [--usecsv] [--csvaa] [--drop THRESHOLD]
@@ -196,6 +200,8 @@ Usage:
 
 Options:
   --all                             Finally training on all data [default: False].
+  --alpha ALPHA                     Weight for Spearman and MSE optimization, 1.0 for pure ranking component,
+                                    0.0 for only MSE-based optimization, in between a mixture [default: 0.5]. 
   --conc                            Concatenating mutational level variants for predicting variants
                                     from next higher level [default: False].
   --cont                            Continuous splits in five-fold cross-validation fashion that 
@@ -209,13 +215,21 @@ Options:
   -e --encoding ENCODING_TECHNIQUE  Sets technique used for encoding sequences for constructing regression models;
                                     choose between 'aaidx' (AAIndex-based encoding), 'onehot' (OneHot-based encoding),
                                     and DCA encoding using Gremlin/plmc (DCA-based encoding) [default: onehot].
+  --variant_key VARIANT_KEY         CSV mutant identifier column for mklsts. Else uses first column.
+  --sequence_key SEQUENCE_KEY       Optional CSV sequence column for mklsts; validates sequences against WT/mutants.
   --fitness_key FITNESS_KEY         Label of CSV fitness column. Else uses second column.
+  --pmpnn                          Compute PMPNN conditional log probabilities for hybrid training;
+                                    adds a PMPNN zero-shot component (and a PMPNN GP with --gauss_opt);
+                                    requires --ls, --pdb and --wt.
+  --pmpnn_cond_probs NPZ_FILE       Load precomputed PMPNN conditional log probabilities instead;
+                                    requires --ls, --pdb and --wt. Takes precedence over --pmpnn.
   --gauss_comb                      Additionally build a combined Gaussian process over the embeddings
                                     of all specified PLMs; requires --gauss_opt and two PLMs (e.g.
                                     'esm+prosst' passed via the --plm flag) [default: False].
   --gauss_opt                       Use a Gaussian process (GP) to optimize the PLM embeddings and
                                     zero-shot scores for supervised hybrid modeling (alternative to
-                                    LoRA-based tuning; requires --plm, --pdb, and --wt) [default: False].
+                                    LoRA-based tuning; requires --plm, --pdb, and --wt). Applies to all
+                                    selected PLMs incl. PMPNN [default: False].
   -h --help                         Show this screen [default: False].
   -i --input CSV_FILE               Input data file in .csv format.
   --inter_gap INTER_GAP             Fraction to delete all positions with more than
@@ -226,10 +240,11 @@ Options:
   --label                           Label the plot instances [default: False].
   -l --ls LEARNING_SET              Input learning set in .fasta format.
   --ls_proportion LS_PROPORTION     Proportion of the learning (training) set to the total dataset size (training +
-                                    testing); float, e.g., 0.8.
-  --plm PLM                         PLM(s) to use for hybrid modeling next to DCA (options are 'ESM' and
+                                    testing); float, e.g., 0.8. The resulting random split is reproducible
+                                    for a given --seed.
+  --plm PLM                         PLM(s) to use for hybrid modeling next to DCA (options are 'ESM', 'PMPNN' and
                                     'ProSST'). Multiple PLMs can be combined via '+', ',', or whitespace,
-                                    e.g. --plm esm+prosst for DCA+ESM+ProSST hybrid modeling.
+                                    e.g. --plm esm+prosst+pmpnn for DCA+ESM+ProSST+PMPNN.
   --llm LLM                         Deprecated alias for --plm (kept for backward compatibility).
   --lora                            Use LoRA-based supervised fine-tuning of the PLM for hybrid
                                     modeling (requires --plm) [default: False].
@@ -266,12 +281,15 @@ Options:
   --regressor TYPE                  Type of regression (R.) to use, options: PLS CV R.: pls,
                                     PLS LOOCV R.: pls_loocv, Random Forest CV R.: rf, SVM CV R.: svr,
                                     MLP CV R.: mlp, Ridge CV R.: ridge (or l2),
-                                    LassoLars CV R.: lassolars (or l1) [default: pls].
+                                    Lasso CV R.: lasso (or l1),
+                                    ElasticNet CV R.: elasticnet (or l1l2) [default: pls].
   --rnd_splits RND_SPLITS           Number of random splits for Low N testing [default: 5].
   -s --save NUMBER                  Number of models to be saved as pickle files [default: 5].
   --seed SEED                       Random seed for reproducible hybrid modeling (train/validation
                                     split for beta adjustment and the differential-evolution ensemble
-                                    weight optimization). If unset, results vary run to run.
+                                    weight optimization), PMPNN decoding, and the random mklsts
+                                    learning/test set splits (--ls_proportion, --numrnd, --random)
+                                    [default: 42].
   --sep CSV_COLUMN_SEPARATOR        CSV Column separator [default: ;].
   --show                            Show achieved model performances from Model_Results.txt.
   --sort METRIC_INT                 Rank models based on metric {1: R^2, 2: RMSE, 3: NRMSE,
@@ -307,7 +325,9 @@ Options:
   onehot                            OneHot-based encoding [default: False].
   param_inference                   Inferring DCA params using the GREMLIN approach [default: False].
   predict_ssm                       Getting all possible amino acid single substutions across the wild type sequence
-                                    and predicting all up to 19 variants per wild type sequence position.
+                                    and predicting all up to 19 variants per wild type sequence position
+                                    using GREMLIN (--params) or a single PLM (--plm esm, --plm prosst or
+                                    --plm pmpnn; ProSST and PMPNN require --pdb).
   reformat_csv                      Reformat input CSV with indicated column and mutation separators to default
                                     CSV style (column separator ';' and mutation separator '/') [default: False.]
   save_msa_info                     Optimize local fields and couplings of MSA based on GREMLIN DCA approach and
@@ -351,6 +371,7 @@ logger.addHandler(ch)
 
 schema = Schema({
     Optional('--all'): bool,
+    Optional('--alpha'): Use(float),
     Optional('--conc'): bool,
     Optional('--cont'): bool,
     Optional('--csvaa'): bool,
@@ -359,9 +380,13 @@ schema = Schema({
     Optional('--drop'): Use(float),
     Optional('--encoding'): Use(str),
     Optional('--fitness_key'): Or(None, str),
+    Optional('--variant_key'): Or(None, str),
+    Optional('--sequence_key'): Or(None, str),
     Optional('--fit_size'): Use(float),
     Optional('--gauss_comb'): bool,
     Optional('--gauss_opt'): bool,
+    Optional('--pmpnn'): bool,
+    Optional('--pmpnn_cond_probs'): Or(None, str),
     Optional('--help'): bool,
     Optional('--input'): Or(None, str),
     Optional('--inter_gap'): Use(float),

@@ -1,5 +1,8 @@
 # PyPEF - Pythonic Protein Engineering Framework
 # https://github.com/niklases/PyPEF
+# SPDX-FileCopyrightText: 2020 Matthias Fey <matthias.fey@tu-dortmund.de>
+# SPDX-FileCopyrightText: 2021-2026 Niklas Siedhoff
+# SPDX-License-Identifier: MIT AND GPL-3.0-or-later
 
 # Code taken from PyTorch Scatter
 # https://github.com/rusty1s/pytorch_scatter

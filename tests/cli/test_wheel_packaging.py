@@ -27,6 +27,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -39,20 +40,31 @@ REQUIRED_DATA_FILES = [
     "pypef/ml/AAindex/ANDN920101.txt",
     "pypef/ml/AAindex/Refined_cluster_indices_r0.93_r0.97/0.93_0.97_1_0_2.txt",
     "pypef/gui/assets/pypef_logo.jpg",
+    "pypef/plm/pmpnn/vanilla_model_weights/v_48_020.pt",
+    "pypef/plm/pmpnn/soluble_model_weights/v_48_020.pt",
+    "pypef/plm/pmpnn/LICENSE",
+    "pypef/gaussian_process/kermut/LICENSE",
+    "pypef/plm/prosst_structure/LICENSE_pytorch_scatter",
+    "pypef/plm/prosst_structure/LICENSE_prosst_66a0f16",
 ]
 
 
-def main() -> int:
+@pytest.mark.wheel_build
+def test_wheel_contents() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="pypef_pkg_check_"))
+    exit_code = 0
     try:
         src = tmp / "src"
         src.mkdir()
 
-        # Copy only pyproject.toml + README + the pypef package.
+        # Copy only pyproject.toml + README + LICENSE + the pypef package.
         # Deliberately NOT copying .git or MANIFEST.in so that only
         # pyproject.toml's package-data governs what ships in the wheel.
+        # LICENSE.md is needed because pyproject.toml lists it under license-files:
+        # a pattern matching nothing makes setuptools warn now and fail from
+        # 2027-02-18 on (the in-package notices come with the package tree).
         shutil.copy(REPO_ROOT / "pyproject.toml", src / "pyproject.toml")
-        for optional in ("README.md", "requirements.txt"):
+        for optional in ("README.md", "requirements.txt", "LICENSE.md"):
             p = REPO_ROOT / optional
             if p.exists():
                 shutil.copy(p, src / optional)
@@ -75,7 +87,7 @@ def main() -> int:
         wheels = list(wheel_dir.glob("pypef-*.whl"))
         if not wheels:
             print("FAIL: no pypef wheel was produced.", file=sys.stderr)
-            return 1
+            exit_code = 1
 
         names = set(zipfile.ZipFile(wheels[0]).namelist())
         missing = [f for f in REQUIRED_DATA_FILES if f not in names]
@@ -86,15 +98,16 @@ def main() -> int:
             print("\n→ Fix [tool.setuptools.package-data] in pyproject.toml so that")
             print("  package-data alone includes these files (independent of git /")
             print("  MANIFEST.in).")
-            return 1
+            exit_code = 1
 
         print(f"OK: all {len(REQUIRED_DATA_FILES)} required data files present in wheel:")
         for f in REQUIRED_DATA_FILES:
             print(f"  - {f}")
-        return 0
+        assert exit_code == 0
+        return exit_code
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(test_wheel_contents())

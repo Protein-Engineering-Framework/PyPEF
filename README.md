@@ -1,9 +1,10 @@
 
-> ⚠️ **Important:**  This repository is a mirror of 
+> ⚠️ **Important:** This repository is mostly a mirror of the `main` branch of
 >
 > https://github.com/niklases/PyPEF
 >
-> where (active) development is taking place
+> (mirrored here to the `master` branch), where (active) development takes place.
+> Please open issues and pull requests there.
 
 ## Table of Contents
 [PyPEF: Pythonic Protein Engineering Framework](#pypef-pythonic-protein-engineering-framework)
@@ -11,17 +12,18 @@
     - [GUI](#gui)
     - [Setup and Run Docker Image](#setup-and-run-docker-image)
   - [Requirements](#requirements)
+  - [Input Data Format](#input-data-format)
   - [Running Examples](#running-examples)
   - [Tutorial](#tutorial)
   - [Encoding Technique Options](#encoding-technique-options)
   - [Modeling Techniques](#modeling-techniques)
     - [Pure Machine Learning (ML)-based Modeling](#pure-machine-learning-ml-based-modeling)
     - [Hybrid Modeling Using the MERGE Method](#hybrid-modeling-using-the-merge-method)
-  - [Model Hyperparameter Grids for Training](#model-hyperparameter-grids-for-training)
   - [Setting Up the Scripts Yourself](#setting-up-the-scripts-yourself)
   - [Preprocessing for DCA-based Sequence Encoding](#preprocessing-for-dca-based-sequence-encoding)
   - [Unsupervised/zero-shot prediction vs. supervised few-shot prediction](#unsupervisedzero-shot-prediction-vs-supervised-few-shot-prediction)
   - [API Usage for Sequence Encoding](#api-usage-for-sequence-encoding)
+  - [Licenses](#licenses)
   - [Citation](#citation)
 
 -------------------------------
@@ -38,7 +40,7 @@ a framework written in Python 3 for performing sequence-based machine learning-a
 - One-hot encoding
 - Amino acid descriptor sets (taken from AAindex database) encoding
 - Direct coupling analysis (amino acid coevolution based on multiple sequence alignments) based encoding
-- PLM embeddings (currently, [ESM](https://github.com/facebookresearch/esm) and [ProSST](https://github.com/ai4protein/ProSST))
+- PLM embeddings and amino acid probabilites (currently, [ESM](https://github.com/facebookresearch/esm), [ProSST](https://github.com/ai4protein/ProSST), and [ProteinMPNN](https://github.com/dauparas/ProteinMPNN))
 
 <p align="center">
     <img src="https://raw.githubusercontent.com/niklases/PyPEF/main/.github/imgs/ML_Model_Performance_DCA_GREMLIN.png" alt="drawing" width="500"/>
@@ -55,8 +57,10 @@ When incorporating DCA and PLM features, both models are fine-tuned via few-shot
 A quick installation of the PyPEF command line framework using PyPI for Linux and Windows and Python >= 3.10 can be performed with:
 
 ```bash
-# For GPU support (e.g., using CUDA 12.8, see requirements section below):
-pip install torch --index-url https://download.pytorch.org/whl/cu128  # --force-reinstall
+# For GPU support (e.g., using CUDA 13.2, see requirements section below):
+pip install torch --index-url https://download.pytorch.org/whl/cu132  # --force-reinstall
+# Or, without an NVIDIA GPU, the smaller CPU build is sufficient:
+# pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -U pypef
 ```
 
@@ -99,23 +103,23 @@ Pull from Docker Hub or build the image using the stored [Dockerfile](./Dockerfi
   # docker pull niklases/pypef:VERSION_TAG, or :latest, e.g.
   docker pull niklases/pypef:latest
   ```
-  a chained container command using the pulled Docker image can be run with e.g.:
+  a chained container command using the pulled Docker image can be run with e.g. (using also ProteinMPNN implemented in v.0.6.0):
   ```bash
   docker run --gpus=all -v ./datasets/:/datasets --workdir /datasets/AVGFP niklases/pypef:latest /bin/bash -c \
-      "python /app/run.py mklsts --wt P42212_F64L.fasta --input avGFP.csv --ls_proportion 0.01 && \
+      "python /app/run.py mklsts --wt P42212_F64L.fasta --input avGFP.csv --ls_proportion 0.01 --seed 42 && \
        python /app/run.py param_inference --msa uref100_avgfp_jhmmer_119.a2m --wt P42212_F64L.fasta && \
-       python /app/run.py hybrid --ls LS.fasl --ts TS.fasl --params GREMLIN --plm esm+prosst --wt P42212_F64L.fasta --pdb GFP_AEQVI.pdb --gauss_opt"
+       python /app/run.py hybrid --ls LS.fasl --ts TS.fasl --params GREMLIN --plm esm+prosst+pmpnn --wt P42212_F64L.fasta --pdb GFP_AEQVI.pdb --gauss_opt"
   ```
 - building image from Dockerfile
   ```bash
   docker build -t pypef . # --progress=plain --no-cache
   ```
-  a chained container command using the built Docker image can be run with e.g.:
+  a chained container command using the built Docker image can be run with e.g. (using also ProteinMPNN implemented in v.0.6.0):
   ```bash
   docker run --gpus=all -v ./datasets/:/datasets --workdir /datasets/AVGFP pypef /bin/bash -c \
-      "python /app/run.py mklsts --wt P42212_F64L.fasta --input avGFP.csv --ls_proportion 0.01 && \
+      "python /app/run.py mklsts --wt P42212_F64L.fasta --input avGFP.csv --ls_proportion 0.01 --seed 42 && \
        python /app/run.py param_inference --msa uref100_avgfp_jhmmer_119.a2m --wt P42212_F64L.fasta && \
-       python /app/run.py hybrid --ls LS.fasl --ts TS.fasl --params GREMLIN --plm esm+prosst --wt P42212_F64L.fasta --pdb GFP_AEQVI.pdb --gauss_opt"
+       python /app/run.py hybrid --ls LS.fasl --ts TS.fasl --params GREMLIN --plm esm+prosst+pmpnn --wt P42212_F64L.fasta --pdb GFP_AEQVI.pdb --gauss_opt"
   ```
 
 <a name="requirements"></a>
@@ -128,7 +132,8 @@ Pull from Docker Hub or build the image using the stored [Dockerfile](./Dockerfi
     - torch-geometric [![Python version](https://img.shields.io/pypi/pyversions/torch-geometric?label=torch-geometric%3A%20python)](https://github.com/pyg-team/pytorch_geometric)
     - gpytorch [![Python version](https://img.shields.io/pypi/pyversions/gpytorch?label=gpytorch%3A%20python)](https://github.com/cornellius-gp/gpytorch)
     - scikit-learn [![Python version](https://img.shields.io/pypi/pyversions/scikit-learn?label=scikit-learn%3A%20python)](https://github.com/scikit-learn/scikit-learn)
-    - peft (Hugging Face transformers) [![Python version](https://img.shields.io/pypi/pyversions/peft?label=peft%3A%20python)](https://github.com/huggingface/peft)
+    - peft [![Python version](https://img.shields.io/pypi/pyversions/peft?label=peft%3A%20python)](https://github.com/huggingface/peft)
+    - transformers [![Python version](https://img.shields.io/pypi/pyversions/transformers?label=transformers%3A%20python)](https://github.com/huggingface/transformers)
     - nvidia-ml-py [![Python version](https://img.shields.io/pypi/pyversions/nvidia-ml-py?label=nvidia-ml-py%3A%20python)](https://pypi.org/project/nvidia-ml-py)
     - huggingface_hub[hf_xet] [![Python version](https://img.shields.io/pypi/pyversions/huggingface_hub?label=huggingface_hub%3A%20python)](https://github.com/huggingface/huggingface_hub)
     - matplotlib [![Python version](https://img.shields.io/pypi/pyversions/matplotlib?label=matplotlib%3A%20python)](https://github.com/matplotlib/matplotlib)
@@ -143,9 +148,46 @@ Pull from Docker Hub or build the image using the stored [Dockerfile](./Dockerfi
 and optionally ray[default] and scikit-learn-intelex. PLM/DCA-related tasks can be accelerated using a GPU for computations. As PyTorch is shipped with its own CUDA runtime, for running on GPU, only a recent NVIDIA driver and a CUDA-compatible GPU is needed (a compatibility list can be found at [NVIDIA website](https://developer.nvidia.com/cuda-gpus) and [Wikipedia](https://en.wikipedia.org/wiki/CUDA#GPUs_supported)) next to an installed CUDA toolkit version that fits the GPU driver version (see [download link](https://developer.nvidia.com/cuda-downloads) and [release notes](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html), Table 2). 
 Usually, running the command presented at https://pytorch.org/get-started/locally/ using the latest CUDA version is working for setting up the GPU, e.g.:
 ```
-pip install torch --index-url https://download.pytorch.org/whl/cu128
+pip install torch --index-url https://download.pytorch.org/whl/cu132
 ```
 If errors occur with third-party packages, you can check the required Python version dependencies (if available); also, as a rule of thumb, it is often helpful to use the second most recent Python version instead of the latest, since development for the latest version is often ongoing.
+
+<a name="input-data-format"></a>
+## Input Data Format
+
+PyPEF requires two inputs: the wild-type sequence as a single-record FASTA file (`-w`/`--wt`) and variant-fitness data as a CSV file (`-i`/`--input`), e.g.:
+
+```
+variant,fitness
+WT,0.0
+L215F,-1.5
+L215F/R219S,-0.85
+```
+
+- **Columns**: the first column holds the variant and the second the fitness value; further columns are ignored. Differently ordered or named columns can be selected with `--variant_key` and `--fitness_key`. The optional `--sequence_key` (for `mklsts` only) names a sequence column that is then validated against the wild-type sequence and the listed substitutions.
+- **Column separator**: comma, semicolon and tab are all accepted and detected automatically, so `--sep` (default `;`) usually does not have to be set. PyPEF writes `;`-separated CSV files itself.
+- **Substitution separator**: `--mutation_sep`, by default `/`, e.g. `L215F/R219S` for a double-substituted variant.
+- **Wild type**: a row named `WT` or `WILD_TYPE` denotes the unmutated reference sequence.
+- **Positions** are counted from 1 with respect to the provided wild-type sequence and the given wild-type amino acid must match it, i.e. `L215F` requires an L at position 215 of the FASTA sequence. Otherwise, PyPEF raises
+  ```
+  RuntimeError: Position of amino acids in given sequence does not match the given positions in the input data!
+  ```
+  The wild-type amino acid may also be omitted (`215F` instead of `L215F`); it is then filled in from the wild-type sequence.
+- Rows with a non-numeric fitness value or an unparsable variant are discarded, as are variants with a fitness below `--drop THRESHOLD`. The number of discarded rows is printed.
+
+If your data is numbered differently, e.g. starting at the first residue of a crystallized construct instead of at the start of the provided wild-type sequence, all positions can be shifted by a constant offset (here 25, i.e. `L240F` becomes `L215F`):
+
+```
+pypef shift_pos --input VARIANT-FITNESS_DATA.csv --offset 25
+```
+
+If the substitutions of a variant are separated by something other than `/`, e.g. `L215F,R219S`, either pass `--mutation_sep` to each command or convert the file once to the default style (`;` and `/`):
+
+```
+pypef reformat_csv --input VARIANT-FITNESS_DATA.csv --sep ';' --mutation_sep ','
+```
+
+Both commands write a new file `VARIANT-FITNESS_DATA_new.csv` with the columns `variant;fitness` and require substitutions in the full format including the wild-type amino acid (`L215F`, not `215F`).
 
 <a name="examples"></a>
 ## Running Examples
@@ -267,7 +309,7 @@ The `--plm` flag replaces the now-deprecated `--llm` alias (still accepted for b
 Sample files for testing PyPEF routines are provided in the workflow directory, which are also used when running the notebook tutorial. PyPEF's package dependencies are linked [here](https://github.com/niklases/PyPEF/network/dependencies).
 Further, for designing your own API based on the PyPEF workflow, modules can be adapted from the [source code](pypef).
 
-As standard input files, PyPEF requires the target protein wild-type sequence in [FASTA](https://en.wikipedia.org/wiki/FASTA) format and variant-fitness data in [CSV](https://en.wikipedia.org/wiki/Comma-separated_values) format to split the collected variant-fitness data in learning and test sets that resemble the aligned FASTA format and additionally contain lines indicating the fitness of each corresponding variant (see [ANEH sample files](datasets/ANEH), [avGFP sample files](datasets/AVGFP), and [MERGE SSM & DMS files](https://github.com/Protein-Engineering-Framework/MERGE/tree/main/Data/_variant_fitness_wtseq)).
+As standard input files, PyPEF requires the target protein wild-type sequence in [FASTA](https://en.wikipedia.org/wiki/FASTA) format and variant-fitness data in [CSV](https://en.wikipedia.org/wiki/Comma-separated_values) format to split the collected variant-fitness data in learning and test sets that resemble the aligned FASTA format and additionally contain lines indicating the fitness of each corresponding variant (see [ANEH sample files](datasets/ANEH), [avGFP sample files](datasets/AVGFP), and [MERGE SSM & DMS files](https://github.com/Protein-Engineering-Framework/MERGE/tree/main/Data/_variant_fitness_wtseq)). The bundled example datasets, their source publications and their per-dataset column layouts are documented in [datasets/README.md](datasets/README.md).
 
 <a name="tutorial"></a>
 ## Tutorial
@@ -299,9 +341,12 @@ After activating the environment you can install required packages after changin
 
 ```
 python3 -m pip install -r requirements.txt
+python3 -m pip install -e .
 ```
 
-Now, after installing required packages, you should be able to directly run pypef in the command-line interface.
+Without an NVIDIA GPU, you can run `python3 -m pip install torch --index-url https://download.pytorch.org/whl/cpu` before these commands to get the smaller CPU build of PyTorch, which is then kept.
+
+The first command installs the required packages and the second PyPEF itself, which provides the `pypef` command. If you only install the requirements, run PyPEF from the repository root as `python3 run.py` instead of `pypef`.
 
 To run the tutorial after installing required packages, open a Jupyter notebook. If you have installed Anaconda, Jupyter notebook and other commonly used packages for scientific computing and data science should be already installed in Python. If not, you can also install Jupyter via `python3 -m pip install ipython jupyter`. To use the pypef environment as a specified kernel inside the Jupyter notebook, you need to install `ipykernel` and set the kernel name:
 
@@ -337,6 +382,8 @@ Copy the notebook URL in your internet browser and select the Workflow_PyPEF.ipy
   &nbsp;&nbsp;sequence 'MKLLF' --> [2.3445, 1.3294, 1.6245, 0.8901, 3.2317]&nbsp;&nbsp;, while<br>
   &nbsp;&nbsp;sequence 'MKLKF' --> [2.3472, 1.3601, 1.5431, 1.3749, 3.0186]&nbsp;&nbsp;.  
 
+In addition to these (simple) sequence encodings, protein sequences can be numerically transformed into embedding vectors by protein language models (PLMs), as described in [Modeling Techniques](#modeling-techniques).
+
 <a name="modeling-techniques"></a>
 ## Modeling Techniques
 
@@ -363,21 +410,7 @@ Optimization of the model contributions to the final hybrid model using the [dif
 - DCA-based statistical prediction of the evolutionary energy, i.e., probability, of a variant relative to the wild type (see [EVmutation](https://marks.hms.harvard.edu/evmutation/); [EVmutation repository](https://github.com/debbiemarkslab/EVmutation)/[EVcouplings repository](https://github.com/debbiemarkslab/EVcouplings)).
 - ML-based supervised training with Ridge regression on training subsets of DCA-encoded sequences and the corresponding fitness values (similar to the pure ML approach using the DCA-based encoding technique in combination with Ridge regression).
 
-Beyond the DCA-only case, one or more protein language models (PLMs; currently [ESM](https://github.com/facebookresearch/esm) and [ProSST](https://github.com/ai4protein/ProSST)) can be added as additional components via `--plm` (multiple PLMs combined with `+`, e.g. `--plm esm+prosst`). Each PLM contributes an unsupervised zero-shot score and a supervised, few-shot-tuned prediction; the supervised PLM tuning can be performed by (i) a lightweight adjustment of the ensemble weights (default), (ii) [LoRA](https://arxiv.org/abs/2106.09685)-based fine-tuning of the PLM (`--lora`), or, as an alternative to LoRA fine-tuning, (iii) a Gaussian process (GP) fitted on the PLM embeddings and zero-shot scores (`--gauss_opt`, with `--gauss_comb` building a single combined GP across two PLMs). The GP modeling adapts the composite-kernel approach of [Kermut](https://github.com/petergroth/kermut) (Groth et al., *Kermut: Composite kernel regression for protein variant effects*, NeurIPS 2024, [OpenReview](https://openreview.net/forum?id=jM9atrvUii)). All unsupervised and supervised component outputs are then blended into the final ensemble prediction.
-
-<a name="grids"></a>
-## Model Hyperparameter Grids for Training
-
-The following model hyperparameter ranges are tested during (*k*-fold) cross-validation for optimized model generalization:
-|Regression model|Hyperparameter grid|
-|:--------------:|:-----------------:|
-| PLS | N_components= {1, 2, 3, ..., 9} |
-| Ridge | regularization param. = {1.000E-06, 1.322E-06, 1.748E-06, ..., 1.000E06} *(numpy.logspace(-6, 6, 100))* |
-| LassoLars | regularization param. = {1.000E-06, 1.322E-06, 1.748E-06, ..., 1.000E06} *(numpy.logspace(-6, 6, 100))* |
-| ElasticNet | regularization param. = {1.000E-06, 1.322E-06, 1.748E-06, ..., 1.000E06} *(numpy.logspace(-6, 6, 100))* |
-| SVR | regularization param. = {2^0, 2^2, 2^4, 2^6, 2^8, 2^10, 2^12},<br>kernel coefficient = {1E−01, 1E−02, 1E−03, 1E−04, 1E−05} |
-| RF | N_trees = {100, 250, 500, 1000},<br>max. features = {all features, sqrt(all features), log2(all features)} |
-| MLP | single hidden layer size = {1, 2, ..., 12},<br>solver = {ADAM, L-BFGS},<br>initial learning rate = {0.001, 0.01, 0.1} |
+Beyond the DCA-only case, one or more protein language models (PLMs; currently [ESM](https://github.com/facebookresearch/esm), [ProSST](https://github.com/ai4protein/ProSST), and [ProteinMPNN](https://github.com/dauparas/ProteinMPNN)) can be added as additional components via `--plm` (multiple PLMs combined with `+`, e.g. `--plm esm+prosst`). Each PLM contributes an unsupervised zero-shot score and a supervised, few-shot-tuned prediction; the supervised PLM tuning can be performed by (i) a lightweight adjustment of the ensemble weights (default), (ii) [LoRA](https://arxiv.org/abs/2106.09685)-based fine-tuning of the PLM (`--lora`), or, as an alternative to LoRA fine-tuning, (iii) a Gaussian process (GP) fitted on the PLM embeddings and zero-shot scores (`--gauss_opt`, with `--gauss_comb` building a single combined GP across two PLMs). The GP modeling adapts the composite-kernel approach of [Kermut](https://github.com/petergroth/kermut) (Groth et al., *Kermut: Composite kernel regression for protein variant effects*, NeurIPS 2024, [OpenReview](https://openreview.net/forum?id=jM9atrvUii)). All unsupervised and supervised component outputs are then blended into the final ensemble prediction.
 
 <a name="set-up"></a>
 ## Setting Up the Scripts Yourself
@@ -403,7 +436,7 @@ $env:PYTHONPATH="C:\Users\name\path\to\PyPEF-main"
 ```
 export PYTHONPATH="${PYTHONPATH}:/home/name/path/to/PyPEF-main"
 ```
-Installing the requirements:<br>
+Installing the requirements (without an NVIDIA GPU, optionally run `python -m pip install torch --index-url https://download.pytorch.org/whl/cpu` first to get the smaller CPU build of PyTorch):<br>
 &nbsp;&nbsp;Windows (PowerShell)
 ```
 python -m pip install -r requirements.txt
@@ -511,16 +544,25 @@ pypef hybrid -p PS.fasta --params PLMC
 
 using the plmc parameters.
 
+To score all possible single amino acid substitutions of the wild-type sequence without any variant-fitness data, use `predict_ssm` with DCA parameters (`--params`) or a single PLM (`--plm esm`, `--plm prosst`, or `--plm pmpnn`; ProSST and ProteinMPNN additionally require `--pdb`):
+
+```
+pypef predict_ssm --wt WT_SEQUENCE.fasta --params GREMLIN
+pypef predict_ssm --wt WT_SEQUENCE.fasta --plm prosst --pdb STRUCTURE.pdb
+```
+
+The predicted landscape is written to `SSM_landscape.csv` and plotted as `SSM_landscape.png`.
+
 Other well-performing zero-shot prediction methods with available source code can be obtained from the ProteinGym [repository](https://github.com/OATML-Markslab/ProteinGym) and [website](https://proteingym.org/) that provide a more detailed overview of available methods and achieved performances (as well as many benchmark data sets).
 
 The performance of the GREMLIN model used is shown in the following for predicting single substitution effects (blue), including Hybrid model performances with N_Train = {100, 200, 1000}.
 Hybrid GREMLIN-PLM low-N-tuned models using [ESM](https://github.com/facebookresearch/esm) and [ProSST](https://github.com/ai4protein/ProSST) achieved increased performances compared to the pure DCA-tuned hybrid model for ProteinGym datasets tested using the scripts located at [scripts/ProteinGym_runs](scripts/ProteinGym_runs):
 
 <p align="center">
-    <img src="https://raw.githubusercontent.com/niklases/PyPEF/main/.github/imgs/low_n_mut_performance_v0.5.0_violin.png" alt="drawing" width="750"/>
+    <img src="https://raw.githubusercontent.com/niklases/PyPEF/main/.github/imgs/low_n_mut_performance_violin.png" alt="drawing" width="750"/>
 </p>
 <p align="center">
-    <img src="https://raw.githubusercontent.com/niklases/PyPEF/main/.github/imgs/low_n_mut_performance_v0.5.0.png" alt="drawing" width="1000"/>
+    <img src="https://raw.githubusercontent.com/niklases/PyPEF/main/.github/imgs/low_n_mut_performance.png" alt="drawing" width="1000"/>
 </p>
 
 For estimating model performances for different splitting techniques (random, modulo, continuous), a faster-to-compute subset (limited sequence length and number of variant-fitness pairs) of the ProteinGym data was evaluated (example dataset split technique-dependent data distribution and performances on the ProteinGym subset):
@@ -529,7 +571,7 @@ For estimating model performances for different splitting techniques (random, mo
     <img src="https://raw.githubusercontent.com/niklases/PyPEF/main/.github/imgs/A0A247D711_LISMN_Stadelmann_2021_pos_aa_distr.png" alt="drawing" width="750"/>
 </p>
 <p align="center">
-    <img src="https://raw.githubusercontent.com/niklases/PyPEF/main/.github/imgs/crossval_mut_performance_violin_v0.5.0.png" alt="drawing" width="750"/>
+    <img src="https://raw.githubusercontent.com/niklases/PyPEF/main/.github/imgs/crossval_mut_performance_violin.png" alt="drawing" width="750"/>
 </p>
 
 The official supervised ProteinGym benchmark runs can be performed using scripts provided at [scripts/ProteinGym_runs/official](scripts/ProteinGym_runs/official). However, these benchmark runs are time-consuming, as cross-validation must be performed for each dataset and across all the split methods being evaluated.
@@ -542,6 +584,62 @@ For script-based encoding of sequences using PyPEF and the available AAindex-, O
     <img src="https://raw.githubusercontent.com/niklases/PyPEF/main/.github/imgs/low_N_avGFP_extrapolation.png" alt="drawing" width="500"/>
 </p>
 
+<a name="Licenses"></a>
+## Licenses
+
+PyPEF is released under the **GNU General Public License v3.0 (GPLv3)** due to the integration of GPL-licensed software components.
+
+Third-party dependencies, algorithms, repositories, and data used within PyPEF are credited below alongside their original licenses:
+
+### 1. ProteinMPNN
+* **Author / Repository:** [dauparas/ProteinMPNN](https://github.com/dauparas/ProteinMPNN)
+* **License:** MIT License
+* **Usage:** Utilized for structure-based sequence design and score predictions.
+
+### 2. ProSST
+* **Author / Repository:** [ai4protein/ProSST](https://github.com/ai4protein/ProSST/tree/66a0f16c50022ecf27a4d2a0e390b2ca22a3ff64)
+* **License:** GNU General Public License v3.0 (GPLv3) *(Snapshot commit `66a0f16`)*
+* **Usage:** Integrated for protein structure-sequence representation and embeddings.
+* **Note:** The snapshot commit is pinned deliberately. The code bundled in
+  `pypef/plm/prosst_structure/` was taken from commit `66a0f16`, which was published under GPLv3,
+  and is redistributed here under those terms (that license text is kept alongside the code as
+  `pypef/plm/prosst_structure/LICENSE_prosst_66a0f16`). Upstream ProSST has since relicensed to
+  CC BY-NC-ND 4.0 (`LICENSE.txt` on `main`), which permits neither derivative works nor commercial
+  use and is incompatible with PyPEF's GPLv3, so these files must not be updated from current
+  upstream. The ProSST model weights (`AI4Protein/ProSST-2048`), downloaded from the Hugging Face
+  Hub at runtime rather than shipped with PyPEF, carry no license statement on their model card;
+  check with the ProSST authors before relying on them in a commercial setting.
+
+### 3. ESM (Evolutionary Scale Modeling)
+* **Author / Repository:** [Meta AI / Evolutionary Scale (facebookresearch/esm)](https://github.com/facebookresearch/esm)
+* **License:** MIT License
+* **Usage:** Used for protein language modeling embeddings and representations.
+
+### 4. GREMLIN / DCA
+* **Author / Repository:** [sokrypton/GREMLIN_CPP](https://github.com/sokrypton/GREMLIN_CPP)
+* **License:** THE BEER-WARE LICENSE (Revision 42)
+* **Usage:** Utilized for Direct Coupling Analysis (DCA) and co-evolutionary contact prediction.
+
+### 5. Kermut
+* **Author / Repository:** [petergroth/kermut](https://github.com/petergroth/kermut) (Groth et al., *Kermut: Composite kernel regression for protein variant effects*, NeurIPS 2024)
+* **License:** MIT License
+* **Usage:** Adapted composite-kernel Gaussian process regression (`pypef/gaussian_process/kermut`), used by `--gauss_opt`.
+
+### 6. PyTorch Scatter
+* **Author / Repository:** [rusty1s/pytorch_scatter](https://github.com/rusty1s/pytorch_scatter) (Matthias Fey)
+* **License:** MIT License
+* **Usage:** Scatter operations used by the ProSST structure quantizer (`pypef/plm/prosst_structure/scatter.py`), avoiding a compiled dependency.
+
+### 7. AAindex
+* **Author / Repository:** [AAindex](https://www.genome.jp/aaindex/) (Kawashima et al., *Nucleic Acids Res.* **36**, D202-D205, 2008), hosted at GenomeNet, Kyoto University Bioinformatics Center
+* **License:** No license or terms of use are published for AAindex itself (neither on the database pages, in `aaindex.doc`, nor in the data files). The indices are numerical values derived from published literature, and every entry cites its original publication; attribution by citation is the expected practice. Note that GenomeNet distributes KEGG, a different database, under separate academic/commercial terms that do not mention AAindex -- commercial users may want to confirm the status of AAindex with the maintainers.
+* **Usage:** The 566 amino acid index files bundled in `pypef/ml/AAindex/`, used by the AAindex-based encoding (`-e aaidx`). Each bundled file retains its description, authors and literature reference.
+
+### 8. EVmutation / EVcouplings
+* **Author / Repository:** [debbiemarkslab/EVmutation](https://github.com/debbiemarkslab/EVmutation) (Thomas Hopf, Marks and Sander labs, Harvard Medical School), superseded by [debbiemarkslab/EVcouplings](https://github.com/debbiemarkslab/EVcouplings)
+* **License:** The EVmutation repository itself states no license; the same module is distributed in the successor package EVcouplings under the MIT License (Copyright (c) 2017 EVcouplings development team).
+* **Usage:** The `CouplingsModel` class (shortened) for reading plmc coupling parameter files (`pypef/dca/plmc_encoding.py`).
+
 
 <a name="Citation"></a>
 ## Citation
@@ -553,7 +651,7 @@ PyPEF – An Integrated Framework for Data-Driven Protein Engineering,<br>
 *J. Chem. Inf. Model.* 2021, 61, 3463-3476 <br>
 https://doi.org/10.1021/acs.jcim.1c00099 <br>
 
-as well as additional framework features described in the preprint<br>
+as well as additional framework features (supervised DCA model fine-tuning using linear models) described in the preprint<br>
 
 Alexander-Maurice Illig<sup>*1,§*</sup>, Niklas E. Siedhoff<sup>*1,§*</sup>, Ulrich Schwaneberg<sup>*1,2*</sup>, Mehdi D. Davari<sup>*3,\**</sup>, <br>
 A hybrid model combining evolutionary probability and machine learning leverages data-driven protein engineering,<br>
@@ -566,5 +664,7 @@ https://doi.org/10.1021/acs.jcim.4c00704
 <sup>*1*</sup><sub>Institute of Biotechnology, RWTH Aachen University, Worringer Weg 3, 52074 Aachen, Germany</sub> <br>
 <sup>*2*</sup><sub>DWI-Leibniz Institute for Interactive Materials, Forckenbeckstraße 50, 52074 Aachen, Germany</sub> <br>
 <sup>*3*</sup><sub>Department of Bioorganic Chemistry, Leibniz Institute of Plant Biochemistry, Weinberg 3, 06120 Halle, Germany</sub> <br>
-<sup>*\**</sup><sub>Corresponding author</sub> <br>
+<sup>*\**</sup><sub>Corresponding author</sub> 
 <sup>*§*</sup><sub>Equal contribution</sub> <br>
+
+and more unpublished features such as the hybrid DCA–protein language model (PLM) modeling with [ESM](https://github.com/facebookresearch/esm), [ProSST](https://github.com/ai4protein/ProSST), and [ProteinMPNN](https://github.com/dauparas/ProteinMPNN) (`--plm`), including supervised PLM tuning via [LoRA](https://arxiv.org/abs/2106.09685)-based fine-tuning (`--lora`) or [Kermut](https://github.com/petergroth/kermut)-like Gaussian process regression on PLM embeddings and zero-shot scores (`--gauss_opt`, `--gauss_comb`), the graphical user interface ([GUI](#gui)), and the scripts for [ProteinGym](https://proteingym.org/) low-N and supervised cross-validation benchmarking ([scripts/ProteinGym_runs](scripts/ProteinGym_runs)).

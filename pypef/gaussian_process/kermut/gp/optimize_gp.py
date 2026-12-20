@@ -1,5 +1,8 @@
 # PyPEF - Pythonic Protein Engineering Framework
 # https://github.com/niklases/PyPEF
+# SPDX-FileCopyrightText: 2024 Peter Mørch Groth and Mads Herbert Kerrn
+# SPDX-FileCopyrightText: 2021-2026 Niklas Siedhoff
+# SPDX-License-Identifier: MIT AND GPL-3.0-or-later
 
 # Using adapted Kermut code published under MIT License; 
 # available at https://github.com/petergroth/kermut
@@ -53,6 +56,11 @@ def optimize_gp(
     Uses exact full-batch training when dataset size <= batch_threshold (default 2000).
     Switches to mini-batched training when dataset size > batch_threshold to prevent GPU OOM.
     """
+    if torch.cuda.is_available():
+        # Return memory cached by earlier steps (DCA, PLM inference) to the driver:
+        # cuSOLVER allocates its handle/workspace outside of PyTorch's caching
+        # allocator and fails with CUSOLVER_STATUS_INTERNAL_ERROR if the GPU is full.
+        torch.cuda.empty_cache()
     gp.train()
     likelihood.train()
     mll = ExactMarginalLogLikelihood(likelihood, gp)

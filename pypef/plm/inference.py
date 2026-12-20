@@ -1,10 +1,11 @@
 # PyPEF - Pythonic Protein Engineering Framework
 # https://github.com/niklases/PyPEF
+# SPDX-FileCopyrightText: 2021-2026 Niklas Siedhoff
+# SPDX-License-Identifier: GPL-3.0-or-later
 
 # Some helper functions for infernece of different models 
 # based on simple/wrapping functions
 
-import os
 import inspect
 from functools import partial
 from typing import Literal
@@ -25,29 +26,25 @@ import logging
 logger = logging.getLogger('pypef.plm.inference')
 
 
-def checkpoint(model, filename):
+def snapshot_trainable_parameters(model) -> dict:
     """
-    Saves only the adapter weights if it's a PEFT model, 
-    otherwise saves the full state dict.
+    CPU copy of the parameters that training can change (requires_grad=True, i.e. the
+    LoRA adapter weights). Frozen weights stay untouched by the optimizer, so restoring
+    this snapshot reproduces the full model state of the snapshot epoch. A few MB,
+    instead of writing the full PLM (2.6 GB for ESM-2 650M) to disk at every improvement.
     """
-    #if isinstance(model, PeftModel):
-    #    state_dict = get_peft_model_state_dict(model)
-    #    torch.save(state_dict, filename)
-    #else:
-    torch.save(model.state_dict(), filename)
+    return {
+        name: param.detach().to('cpu', copy=True)
+        for name, param in model.named_parameters() if param.requires_grad
+    }
 
 
-def load_model(model, filename):
-    """
-    Loads weights safely depending on model type.
-    """
-    logger.info(f'Loading model weights from: {os.path.abspath(filename)}')
-    state_dict = torch.load(filename, weights_only=True)
-    
-    #if isinstance(model, PeftModel):
-    #    set_peft_model_state_dict(model, state_dict)
-    #else:
-    model.load_state_dict(state_dict)
+def restore_trainable_parameters(model, snapshot: dict):
+    """Writes a snapshot of snapshot_trainable_parameters() back into the model in place."""
+    params = dict(model.named_parameters())
+    with torch.no_grad():
+        for name, value in snapshot.items():
+            params[name].copy_(value)
 
 
 def tokenize_sequences(sequences, tokenizer, max_length=None, verbose=True):
@@ -508,10 +505,10 @@ def plm_inference(
                 f"(size={batch_size}) processing ({device.upper()})")
     elif extract_conditional_aa_prob:
         desc = (f"PLM {model_name} inference: AA probabilities batch (size={batch_size}) "
-                f"processing ({device.upper()})'")
+                f"processing ({device.upper()})")
     else:
         desc = (f"PLM {model_name} inference: {inference_type} batch (size={batch_size}) "
-                f"processing ({device.upper()})'")
+                f"processing ({device.upper()})")
 
     if mask_token_id is not None:
         model_kwargs["mask_token_id"] = mask_token_id
@@ -555,7 +552,7 @@ def plm_train(
         batch_size: int = 5,
         n_epochs=50, 
         device: str | None = None, 
-        seed: int | None = None,
+        seed: int | None = 42,
         early_stop: int = 50, 
         verbose: bool = True, 
         n_batch_grad_accumulations: int = 1, 
@@ -587,11 +584,10 @@ def plm_train(
     pbar_epochs = tqdm(range(1, n_epochs + 1), disable=not verbose)
     epoch_spearman_1 = -1.0
     did_not_improve_counter = 0
-    best_model = None
+    best_model = None  # in-memory snapshot of the trainable parameters of the best epoch
     best_model_epoch = np.nan
     best_model_perf = np.nan
     loss = np.nan
-    os.makedirs('model_saves', exist_ok=True)
     for epoch in pbar_epochs:
         if epoch == 0:
             pbar_epochs.set_description(f'Epoch {epoch}/{n_epochs}')
@@ -640,19 +636,11 @@ def plm_train(
                 f"Y_pred: {np.array(y_preds_detached)}"
             )
         if epoch_spearman_2 > epoch_spearman_1 or epoch == 0:
-            if best_model is not None:
-                if os.path.isfile(best_model):
-                    os.remove(best_model)
             did_not_improve_counter = 0
             best_model_epoch = epoch
             best_model_perf = epoch_spearman_2
-            best_model = (
-                f"model_saves/Epoch{epoch}-Ntrain{len(scores_batched.cpu().numpy().flatten())}"
-                f"-SpearCorr{epoch_spearman_2:.3f}.pt"
-            )
-            checkpoint(model, best_model)
+            best_model = snapshot_trainable_parameters(model)
             epoch_spearman_1 = epoch_spearman_2
-            logger.info(f"Saved current best model as {best_model}")
         else:
             did_not_improve_counter += 1
             if did_not_improve_counter >= early_stop:
@@ -686,8 +674,9 @@ def plm_train(
             )
             y_preds_train[torch.isnan(y_preds_train)] = 0.0
     else:        
-        logger.info(f"Loading best model as {best_model}...")
-        load_model(model, best_model)
+        logger.info(f"Restoring the trainable (LoRA) parameters of the best epoch "
+                    f"{best_model_epoch} (train Spearman {best_model_perf:.3f})...")
+        restore_trainable_parameters(model, best_model)
         y_preds_train = plm_inference(
                 x_sequences,
                 wt_input_ids, 
