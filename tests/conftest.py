@@ -7,8 +7,9 @@ Collection-time setup shared by the whole test suite.
 
 pytest imports conftest.py before any test module, so importing
 pypef.gaussian_process here installs the torch.jit.script compatibility shim
-(see pypef/gaussian_process/__init__.py) before a test module can import
-gpytorch or linear_operator directly. Without it, such a module fails at
+(see pypef/utils/torch_compat.py) before a test module can import gpytorch or
+linear_operator directly. tests/test_torch_jit_script_shim.py checks PyPEF's own
+import paths in fresh interpreters, which this conftest does not reach. Without it, such a module fails at
 collection on torch >= 2.16 with
 "AttributeError: module 'torch.jit' has no attribute 'script'".
 """

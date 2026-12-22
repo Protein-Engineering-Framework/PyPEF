@@ -66,6 +66,27 @@ def test_main_script_pypef_version():
     assert __version__ in out
 
 
+@pytest.mark.main_script_specific
+def test_python_m_pypef_version():
+    # Unlike the test above, passes from the repo root even without PYTHONPATH: `python -m` adds the cwd to sys.path
+    from pypef import __version__
+
+    out, err, exitcode = capture(["python", "-m", "pypef", "--version"])
+
+    assert exitcode == 0, f"Process failed with error:\n{err}"
+    assert __version__ in out
+
+
+@pytest.mark.pip_specific
+def test_pip_python_m_pypef_version():
+    from pypef import __version__
+
+    out, err, exitcode = capture(["python", "-m", "pypef", "--version"])
+
+    assert exitcode == 0, f"Process failed with error:\n{err}"
+    assert __version__ in out
+
+
 @pytest.mark.pip_specific
 def test_pip_pypef_version():
     from pypef import __version__

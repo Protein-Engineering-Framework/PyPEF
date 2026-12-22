@@ -531,6 +531,8 @@ datasets/AVGFP/HYBRIDGREMLINESM_DE_trajectories.png
 datasets/AVGFP/DCA_Hybrid_Model_Performance_GREMLIN_ESM_PROSST_PMPNN.png
 datasets/AVGFP/HYBRIDGREMLINPMPNN_DE_trajectories.png
 datasets/AVGFP/pmpnn_cond_probs.npz
+datasets/AVGFP/HYBRIDGREMLINESMPROSST_DE_trajectories.png
+
 
 scripts/ProteinGym_runs/official/PyPEF/
 scripts/ProteinGym_runs/official/PyPEF-main/

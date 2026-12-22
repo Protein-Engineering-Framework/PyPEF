@@ -10,6 +10,7 @@ User-facing docs live in [README.md](README.md). This file covers how to work on
   - `pypef` → `pypef.main:run_main`, a docopt-based CLI. The usage docstring at the top of
     [pypef/main.py](pypef/main.py) **is** the argument parser: when you add or rename a
     flag, update that docstring.
+  - `python -m pypef` → [pypef/\_\_main\_\_.py](pypef/__main__.py), which calls the same `run_main`.
   - `pypef-gui` / `pypef-gui-cli` → `pypef.gui.qt_window:run_app` (PySide6, optional extra `[gui]`).
 - The version is set in [pypef/\_\_init\_\_.py](pypef/__init__.py) (`__version__`) and
   read dynamically by setuptools.
@@ -323,6 +324,15 @@ compare Spearman values across machines or torch versions.
   status", and training numerics depend on Hub access. `USE_HUB_KERNELS=YES` opts back
   in. transformers reads the variable at call time, so the default must be set before
   the first model load; `tests/test_hub_kernels_disabled.py` covers both cases.
+- torch 2.16 removed `torch.jit.script`, which linear_operator (gpytorch), torch_geometric
+  (ProSST's structure encoder) and ProSST's remote `modeling_prosst.py` still call at
+  import time. `pypef/utils/torch_compat.py` restores it as a no-op; the package
+  `__init__` of `pypef.plm` and `pypef.gaussian_process` install it, so any import
+  path into those subpackages is covered. A new subpackage that reaches one of these
+  libraries must install it too. Code outside PyPEF needs it first as well: the
+  Dockerfile inlines it before preloading ProSST. `tests/conftest.py` installs it
+  for the whole suite, so only the subprocess checks in
+  `tests/test_torch_jit_script_shim.py` notice a missing one.
 - The `--extra-index-url` in `requirements.txt` decides whether CI tests a CPU or a CUDA
   build of torch. pip takes the highest version across PyPI and that index, so an
   outdated index silently gives Windows the CPU build. Check the `torch-...` version in
@@ -364,10 +374,10 @@ compare Spearman values across machines or torch versions.
   and PyPI refuses a second upload of the same version, so check `__version__` in
   [pypef/\_\_init\_\_.py](pypef/__init__.py) first. Saving a draft release triggers
   nothing.
-- Branching for new work: `develop` is the integration branch, and each piece of work
-  gets its own `feature/<name>` branch off `develop` (e.g. `feature/plm_only_hybrid`),
-  merged back into `develop`. `main` only ever receives `develop` at release time.
-  Don't commit to `main` or `develop` directly; branch first. Note that a branch named
+- Branching for new work: `develop` is the integration branch. Small changes (CI, docs,
+  single fixes) may go directly to `develop`; larger work gets its own `feature/<name>`
+  branch off `develop` (e.g. `feature/plm_only_hybrid`), merged back into `develop`.
+  `main` only ever receives `develop`; don't commit to `main` directly. Note that a branch named
   `develop` and branches named `develop/<name>` cannot coexist -- git stores refs as
   paths, so `refs/heads/develop` cannot be both a file and a directory. Hence
   `feature/<name>`, not `develop/<name>`. Older branches (`dev-0.5.1`, `dev-0.4.4`,

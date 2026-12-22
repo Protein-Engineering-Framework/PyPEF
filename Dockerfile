@@ -16,7 +16,15 @@ RUN pip install --upgrade pip && \
 # to /root/.cache/huggingface/hub/ inside the Docker image.
 # Comment for skipping caching e.g., for mounting your own cache directories
 # or downloading weights every new docker run.
-RUN python -c "from transformers import AutoModel, AutoModelForMaskedLM, AutoTokenizer; \
+# Loading ProSST runs its remote modeling code, which decorates functions with
+# torch.jit.script at import time; torch >= 2.16 no longer has it. PyPEF itself
+# installs a no-op fallback (pypef/utils/torch_compat.py), but pypef/ is copied only
+# below, to keep this ~10 GB layer cached across code changes, so the same fallback
+# is inlined here.
+RUN python -c "import torch; \
+    hasattr(torch.jit, 'script') or setattr(torch.jit, 'script', \
+        lambda obj=None, *args, **kwargs: obj if callable(obj) else (lambda func: func)); \
+    from transformers import AutoModel, AutoModelForMaskedLM, AutoTokenizer; \
     AutoModelForMaskedLM.from_pretrained('AI4Protein/ProSST-2048', trust_remote_code=True); \
     AutoTokenizer.from_pretrained('AI4Protein/ProSST-2048', trust_remote_code=True); \
     AutoModelForMaskedLM.from_pretrained('facebook/esm2_t33_650M_UR50D'); \

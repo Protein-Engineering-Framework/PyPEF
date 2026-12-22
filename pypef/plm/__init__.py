@@ -24,6 +24,10 @@ installs) on a machine with no usable NVIDIA driver, that call raises on Linux -
 transformers catches - but faults with an access violation on Windows, killing the
 process. Since no capture can be underway when CUDA is unavailable, answering False
 without entering the C call is correct as well as safe.
+
+torch.jit.script: torch >= 2.16 no longer has it, while torch_geometric (imported by
+the vendored ProSST structure encoder) and ProSST's remote modeling code still use it
+at import time; see pypef/utils/torch_compat.py.
 """
 
 import os
@@ -32,6 +36,10 @@ import torch
 
 import logging
 logger = logging.getLogger('pypef.plm')
+
+from pypef.utils.torch_compat import ensure_torch_jit_script  # noqa: E402
+
+ensure_torch_jit_script()
 
 # Read by transformers at call time (integrations/hub_kernels._kernels_enabled), so
 # setting it here, before any model is loaded, suffices. An explicit user value wins.

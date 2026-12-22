@@ -156,3 +156,35 @@ jobs:
     - name: Finally, test wheel builing in venv and temp folder and check wheel contents
       run: |
         python -m pytest ./tests/ -v -m "wheel_build" --log-cli-level=INFO --capture=tee-sys 
+
+  # Builds the image exactly as release.yml does, but never pushes it: a broken
+  # Dockerfile or dependency otherwise only shows up at release time, after the
+  # PyPI upload. No registry login and no secrets are needed here.
+  docker:
+    name: docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Build Docker image (no push)
+      run: docker build -t pypef:ci .
+
+    - name: Show image size and free disk space
+      if: always()
+      run: |
+        docker image ls
+        df -h /
+
+    # --network none: the PLMs have to come from the cache inside the image
+    - name: Smoke test the image offline
+      run: |
+        mkdir "$RUNNER_TEMP/aneh"
+        cp datasets/ANEH/{Sequence_WT_ANEH.fasta,37_ANEH_variants.csv,AF-Q9UR30-F1-model_v4.pdb} "$RUNNER_TEMP/aneh"
+        run() { docker run --rm --network none -e TQDM_DISABLE=1 -v "$RUNNER_TEMP/aneh:/work" -w /work pypef:ci "$@"; }
+        run python /app/run.py --version
+        run python -c "import sys; sys.path.insert(0, '/app'); import pypef.gaussian_process, gpytorch"
+        # LS.fasl/TS.fasl are not tracked in git, so create them here
+        run python /app/run.py mklsts --wt Sequence_WT_ANEH.fasta --input 37_ANEH_variants.csv
+        run python /app/run.py hybrid --ts TS.fasl --plm esm --wt Sequence_WT_ANEH.fasta
+        run python /app/run.py hybrid --ts TS.fasl --plm prosst --wt Sequence_WT_ANEH.fasta --pdb AF-Q9UR30-F1-model_v4.pdb
